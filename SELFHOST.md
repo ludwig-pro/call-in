@@ -24,6 +24,14 @@ Pour activer Turnstile, créez un widget géré pour les hôtes autorisés à cr
 
 Les PDF importés sont limités à 20 Mio et contrôlés à leurs deux extrémités. Le lecteur utilise une origine opaque, y compris en accès direct. L’URL du fichier brut déclenche un téléchargement. Ces contrôles ne constituent pas une analyse antivirus. Seules les URL d’intégration Google Slides reconnues sont chargées automatiquement. Les autres liens nécessitent un clic sur le domaine affiché.
 
+## Vérifier les accès et le direct
+
+Seule l’origine de l’instance peut créer un événement et utiliser les commandes privées depuis un navigateur. Pour intégrer le composant sur un site partenaire, ajoutez uniquement son origine exacte à `ALLOWED_ORIGINS`. Ce réglage autorise les interactions publiques et la connexion en direct. Les accès privés restent liés à un événement et à un rôle.
+
+Les nouveaux clients demandent `/live?updates=compact` sur l’API de la salle. Après un premier état complet, chaque soutien transmet un identifiant de question, un total et un horodatage. L’envoi d’une question en attente signale simplement une activité de modération. Les anciennes intégrations sur `/live` continuent de recevoir les états complets.
+
+Pour vérifier une mise à jour avant un meetup, ouvrez le mur, la modération et deux navigateurs indépendants sur un événement de test. Passez en mode **Sur approbation**. Envoyez une question dans le premier navigateur et vérifiez qu’elle reste absente du mur jusqu’à sa publication. Soutenez-la depuis le second navigateur et vérifiez que le total change sur les deux écrans. Coupez puis rétablissez la connexion en gardant un brouillon ouvert. Déconnectez-vous des pages privées, puis rouvrez le lien de configuration pour supprimer l’événement de test.
+
 ## Mettre à jour l’instance
 
 Dans la copie locale, `origin` désigne le fork et `upstream` le projet d’origine. Pour intégrer une nouvelle version du projet d’origine :
