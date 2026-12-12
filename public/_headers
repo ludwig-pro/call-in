@@ -1,7 +1,20 @@
 /*
   X-Content-Type-Options: nosniff
-  Referrer-Policy: strict-origin-when-cross-origin
-  Content-Security-Policy: base-uri 'none'; object-src 'none'; script-src 'self' https://challenges.cloudflare.com; script-src-attr 'none'; form-action 'self'; worker-src 'self'
+  Referrer-Policy: no-referrer
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
+  Content-Security-Policy: default-src 'self'; base-uri 'none'; object-src 'none'; script-src 'self' https://challenges.cloudflare.com; script-src-attr 'none'; form-action 'self'; worker-src 'self'; connect-src 'self' https://challenges.cloudflare.com; frame-src 'self' https://challenges.cloudflare.com https://docs.google.com https://mashbean.net; img-src 'self' data:; style-src 'self' 'unsafe-inline'
+
+/
+  Content-Security-Policy: frame-ancestors 'none'
+
+/fr/
+  Content-Security-Policy: frame-ancestors 'none'
+
+/en/
+  Content-Security-Policy: frame-ancestors 'none'
+
+/audience/*
+  Content-Security-Policy: frame-ancestors 'self'
 
 /present/pdf-viewer.js
   Access-Control-Allow-Origin: *
@@ -14,12 +27,19 @@
 
 /brand/archivo-latin.woff2
   Access-Control-Allow-Origin: *
+  Cache-Control: public, max-age=604800
 
 /setup/*
-  Content-Security-Policy: frame-ancestors 'none'
+  Content-Security-Policy: frame-ancestors 'none'; script-src 'self'; connect-src 'self'; frame-src 'none'; form-action 'none'
+  Cross-Origin-Opener-Policy: same-origin
+  Cache-Control: no-store
+  X-Robots-Tag: noindex
 
 /moderate/*
-  Content-Security-Policy: frame-ancestors 'none'
+  Content-Security-Policy: frame-ancestors 'none'; script-src 'self'; connect-src 'self'; frame-src 'none'; form-action 'none'
+  Cross-Origin-Opener-Policy: same-origin
+  Cache-Control: no-store
+  X-Robots-Tag: noindex
 
 /present/
   Content-Security-Policy: frame-src 'self' https://docs.google.com; frame-ancestors 'self'

@@ -31,8 +31,14 @@ type SessionApiContext = {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
-    const requestId = crypto.randomUUID();
     try {
+      // Check browser writes and upgrades before contacting a room. CORS on its
+      // own governs which responses scripts may read, not which requests run.
+      if (url.pathname.startsWith("/api/") &&
+          (request.method !== "GET" || url.pathname.endsWith("/live") || isPrivateApi(url.pathname)) &&
+          !allowedOrigin(request, env, url)) {
+        return jsonError("origin not allowed", 403);
+      }
       if (request.method === "OPTIONS") {
         return withCors(new Response(null, { status: 204 }), request, env);
       }
@@ -76,7 +82,9 @@ export default {
         if (!(await stub.isHostedEvent())) return noStore(new Response("Événement introuvable ou expiré.", { status: 404 }));
         const assetUrl = new URL(hostedPage.assetPath, url.origin);
         if (hostedPage.assetPath !== "/audience/" || request.method !== "GET") {
-          return env.ASSETS.fetch(new Request(assetUrl, request));
+          const asset = await env.ASSETS.fetch(new Request(assetUrl, request));
+          return hostedPage.assetPath === "/setup/" || hostedPage.assetPath === "/moderate/"
+            ? noStore(asset) : asset;
         }
         // The asset's ETag describes the shared template, not this event's title.
         const pageRequest = new Request(assetUrl, request);
@@ -138,17 +146,14 @@ export default {
       return await handleSessionApi(request, env, url.pathname.slice(4) || "/", { stub });
     } catch (error) {
       const message = error instanceof Error ? error.message : "unknown error";
-      const status =
-        message === "event not found"
-          ? 404
-          : message.includes("limit") || message.includes("cooldown")
-            ? 429
-            : message.includes("too large")
-              ? 413
-              : 400;
-      console.error(
-        JSON.stringify({ message: "request failed", requestId, path: url.pathname, error: message }),
-      );
+      if (!publicErrors.has(message)) {
+        const requestId = crypto.randomUUID();
+        console.error(JSON.stringify({ message: "request failed", requestId }));
+        return withCors(noStore(Response.json({ error: "request failed", requestId }, { status: 500 })), request, env);
+      }
+      const status = message === "event not found" ? 404
+        : message.includes("limit") || message.includes("cooldown") ? 429
+        : message.includes("too large") ? 413 : 400;
       return withCors(jsonError(message, status), request, env);
     }
   },
@@ -157,9 +162,9 @@ export default {
 async function createHostedEvent(request: Request, env: Env): Promise<Response> {
   const denied = await creationGuard(request, env);
   if (denied) return denied;
-  const contentType = request.headers.get("Content-Type") || "";
+  const mediaType = request.headers.get("Content-Type")?.split(";", 1)[0]?.trim().toLowerCase();
   const contentLength = Number(request.headers.get("Content-Length") || "0");
-  if (contentType.includes("multipart/form-data") && contentLength > maxHostedPdfBytes + 1024 * 1024) {
+  if (mediaType === "multipart/form-data" && contentLength > maxHostedPdfBytes + 1024 * 1024) {
     return jsonError("PDF is too large (20 MB maximum)", 413);
   }
 
@@ -168,7 +173,7 @@ async function createHostedEvent(request: Request, env: Env): Promise<Response> 
   let deckUrl = "";
   let locale: HostedLocale = "zh-Hant-TW";
   let deckFile: File | null = null;
-  if (contentType.includes("multipart/form-data")) {
+  if (mediaType === "multipart/form-data") {
     const form = await readBoundedFormData(request, maxHostedPdfBytes + 1024 * 1024);
     title = formText(form, "title");
     description = formText(form, "description");
@@ -185,6 +190,10 @@ async function createHostedEvent(request: Request, env: Env): Promise<Response> 
     locale = normalizeHostedLocale(typeof body.locale === "string" ? body.locale : "");
   }
   if (!title) return jsonError("title is required", 400);
+  if (title.length > 160 || /[\u0000-\u001F\u007F]/.test(title)) return jsonError("invalid title", 400);
+  if (description.length > 500) return jsonError("invalid description", 400);
+  description = description.replace(/[\u0000-\u001F\u007F]+/g, " ");
+  if (!deckFile && deckUrl.length > 2048) return jsonError("invalid deck URL", 400);
   if (deckFile) await assertHostedPdf(deckFile);
   else if (deckUrl) assertHostedDeckUrl(deckUrl, request);
 
@@ -282,7 +291,8 @@ async function handleSessionApi(
     return new Response(svg, {
       headers: {
         "Content-Type": "image/svg+xml; charset=utf-8",
-        "Cache-Control": "public, max-age=300",
+        "Cache-Control": "private, max-age=300",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
         "X-Content-Type-Options": "nosniff",
       },
     });
@@ -292,7 +302,7 @@ async function handleSessionApi(
     return stub.fetch(new Request("https://call-in.internal/deck", { method: "GET" }));
   }
 
-  if (path === "/live") return stub.fetch(request);
+  if (path === "/live" && request.method === "GET") return stub.fetch(request);
   if (path === "/state" && request.method === "GET") {
     return withCors(Response.json(await stub.snapshot()), request, env);
   }
@@ -316,6 +326,13 @@ async function handleSessionApi(
   if (path === "/moderator/state" && request.method === "GET") {
     if (!(await isRoleAuthorized(request, env, context, "moderator"))) return jsonError("not found", 404);
     return noStore(Response.json(await stub.moderatorSnapshot()));
+  }
+
+  if (path === "/moderator/logout" && hostedEventId && request.method === "POST") {
+    return noStore(new Response(null, {
+      status: 204,
+      headers: { "Set-Cookie": moderatorAccessCookie(hostedEventId, "", 0) },
+    }));
   }
 
   if (path === "/admin/export" && request.method === "GET") {
@@ -346,6 +363,11 @@ async function handleSessionApi(
       const config = await readSmallJsonRequest(request, 16_384);
       if (hostedEventId && isRecord(config) && typeof config.deckUrl === "string" && config.deckUrl) {
         assertHostedDeckUrl(config.deckUrl, request);
+      }
+      try {
+        validateEventConfig(config);
+      } catch {
+        return jsonError("invalid event configuration", 400);
       }
       return noStore(Response.json(await stub.updateEventConfig(config)));
     }
@@ -447,7 +469,10 @@ async function handleSessionApi(
         (body.supported !== undefined && typeof body.supported !== "boolean")) {
       return withCors(jsonError("invalid upvote", 400), request, env);
     }
-    return withCors(Response.json(await stub.upvote(body.questionId, body.voterId, body.supported)), request, env);
+    const result = body.compact === true && typeof body.supported === "boolean"
+      ? await stub.setSupport(body.questionId, body.voterId, body.supported)
+      : await stub.upvote(body.questionId, body.voterId, body.supported);
+    return withCors(Response.json(result), request, env);
   }
 
   if (path === "/flag") {
@@ -509,7 +534,7 @@ function hostedEventConfig(
       (english
         ? "Scan the QR code to ask a question."
         : "掃描 QR Code 即可提問。"),
-    dashboardTitle: english ? `${title} · Live call-in` : `${title}・現場叩應`,
+    dashboardTitle: english ? dashboardTitle(title, " · Live call-in") : dashboardTitle(title, "・現場叩應"),
     deckUrl,
     locale,
     question: {
@@ -580,7 +605,7 @@ function hostedEventConfig(
     polls: [],
     ...(locale === "fr" ? {
       description: description || "Scannez le QR code pour poser vos questions.",
-      dashboardTitle: `${title} · Questions en direct`,
+      dashboardTitle: dashboardTitle(title, " · Questions en direct"),
       question: {
         title: "Posez vos questions",
         placeholder: "Qu’aimeriez-vous éclaircir ou approfondir ?",
@@ -615,6 +640,10 @@ function hostedEventConfig(
       ],
     } : {}),
   });
+}
+
+function dashboardTitle(title: string, suffix: string): string {
+  return title.length + suffix.length <= 160 ? title + suffix : title;
 }
 
 function permanentDemoConfig(locale: HostedLocale, origin: string): PublicEventConfig {
@@ -678,7 +707,7 @@ function parseHostedPage(pathname: string): { eventId: string; assetPath: string
     setup: "/setup/",
     moderate: "/moderate/",
   } as Record<string, string>)[page];
-  return assetPath ? { eventId, assetPath } : null;
+  return typeof assetPath === "string" ? { eventId, assetPath } : null;
 }
 
 function demoAssetPath(pathname: string): string | null {
@@ -780,15 +809,15 @@ function isParticipantAction(value: unknown): value is "slow" | "review" | "mute
 }
 
 function isModerationReason(value: unknown): value is ModerationReason {
-  return ["harassment", "disruption", "off_topic", "privacy", "other"].includes(String(value));
+  return typeof value === "string" && ["harassment", "disruption", "off_topic", "privacy", "other"].includes(value);
 }
 
 function isFlagReason(value: unknown): value is FlagReason {
-  return ["harassment", "disruption", "off_topic", "privacy"].includes(String(value));
+  return typeof value === "string" && ["harassment", "disruption", "off_topic", "privacy"].includes(value);
 }
 
 function isSessionMode(value: unknown): value is SessionMode {
-  return ["open", "slow", "approval", "paused", "closed"].includes(String(value));
+  return typeof value === "string" && ["open", "slow", "approval", "paused", "closed"].includes(value);
 }
 
 function hexToBytes(value: string): Uint8Array<ArrayBuffer> {
@@ -799,6 +828,33 @@ function hexToBytes(value: string): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
+// Only these domain errors are part of the HTTP contract. Never echo an
+// unexpected runtime, storage or parser exception to clients or request logs.
+const publicErrors = new Set([
+  "invalid request", "invalid multipart request", "request too large", "invalid voter",
+  "event not found", "eventId cannot change after deployment", "hosted event creation limit reached",
+  "PDF upload limit reached for today", "PDF is too large (20 MB maximum)", "File must be a PDF",
+  "File is not a valid PDF", "deck URL must be a complete web address", "deck URL must use HTTPS",
+  "deck URL cannot contain credentials", "alias too short", "alias required", "code of conduct must be accepted",
+  "invalid vote", "question too short", "invalid question lens", "questions are paused", "session is closed",
+  "question access is limited", "question limit reached", "question rate limit reached", "question cooldown active",
+  "invalid question", "question not found", "cannot upvote your own question", "flagging is disabled",
+  "invalid flag reason", "cannot flag your own question", "flag limit reached", "invalid reaction",
+  "reaction rate limit reached", "participant not found", "invalid session mode",
+]);
+
+function isPrivateApi(path: string): boolean {
+  return path === "/api/events" || /\/(admin|moderator)\//.test(path);
+}
+
+function allowedOrigin(request: Request, env: Env, url: URL): boolean {
+  const origin = request.headers.get("Origin");
+  if (origin === null) return request.headers.get("Sec-Fetch-Site") !== "cross-site";
+  if (origin === url.origin) return true;
+  if (origin === "null" || isPrivateApi(url.pathname)) return false;
+  return env.ALLOWED_ORIGINS.split(",").some((entry) => entry.trim() === origin);
+}
+
 function jsonError(error: string, status: number): Response {
   return noStore(Response.json({ error }, { status }));
 }
@@ -807,13 +863,13 @@ function noStore(response: Response): Response {
   const headers = new Headers(response.headers);
   headers.set("Cache-Control", "no-store");
   headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("Referrer-Policy", "no-referrer");
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
 function withCors(response: Response, request: Request, env: Env): Response {
   const origin = request.headers.get("origin");
-  const allowedOrigins = env.ALLOWED_ORIGINS.split(",").map((item) => item.trim()).filter(Boolean);
-  const allowed = origin !== null && (origin === new URL(request.url).origin || allowedOrigins.includes(origin));
+  const allowed = origin && allowedOrigin(request, env, new URL(request.url));
   const secured = noStore(response);
   const headers = new Headers(secured.headers);
   if (allowed && origin) headers.set("Access-Control-Allow-Origin", origin);
