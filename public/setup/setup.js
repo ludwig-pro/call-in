@@ -1,4 +1,4 @@
-import { accessTokenKey, consumeAccessToken, eventContext, eventPage } from "../event-context.js";
+import { accessTokenKey, consumeAccessToken, eventContext, eventPage, parseAccessToken, storeAccessToken } from "../event-context.js";
 
 import { wireEventDeletion } from "../delete-event.js";
 
@@ -27,13 +27,21 @@ if (eventContext.hosted && !token) {
 
 loginForm.addEventListener("submit", async (event) => {
   event.preventDefault();
-  token = String(new FormData(loginForm).get("token") || "");
+  if (loginForm.querySelector("button").disabled) return;
+  token = parseAccessToken(String(new FormData(loginForm).get("token") || ""));
+  if (!token) {
+    loginMessage.textContent = "Utilisez le lien privé ou le code de cet événement.";
+    return;
+  }
   loginMessage.textContent = "Vérification de l’accès…";
   await loadConfig();
 });
 
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
+  const button = form.querySelector('button[type="submit"]');
+  if (button.disabled) return;
+  button.disabled = true;
   saveMessage.textContent = "Vérification et enregistrement…";
   result.hidden = true;
   try {
@@ -46,9 +54,11 @@ form.addEventListener("submit", async (event) => {
     fillForm(config);
     saveMessage.textContent = "Enregistré";
     result.hidden = false;
-    result.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    result.scrollIntoView({ behavior: "auto", block: "nearest" });
   } catch (error) {
     saveMessage.textContent = humanError(error);
+  } finally {
+    button.disabled = false;
   }
 });
 
@@ -71,7 +81,7 @@ pollsRoot.addEventListener("click", (event) => {
 });
 
 document.querySelector("[data-sign-out]").addEventListener("click", () => {
-  sessionStorage.removeItem(tokenKey);
+  storeAccessToken(tokenKey, "");
   location.reload();
 });
 
@@ -86,7 +96,7 @@ if (eventContext.hosted) {
   }), () => {
     token = "";
     config = null;
-    sessionStorage.removeItem(tokenKey);
+    storeAccessToken(tokenKey, "");
     app.hidden = true;
     deletedEvent.hidden = false;
     deletedEvent.querySelector("h2").focus();
@@ -95,18 +105,25 @@ if (eventContext.hosted) {
 
 async function loadConfig() {
   if (!token) return;
+  const submit = loginForm.querySelector("button");
+  submit.disabled = true;
   try {
     const data = await request(`${eventContext.apiBase}/admin/config`);
     config = data.config;
-    sessionStorage.setItem(tokenKey, token);
+    storeAccessToken(tokenKey, token);
+    loginForm.reset();
     loginPanel.hidden = true;
     app.hidden = false;
     loginMessage.textContent = "";
     fillForm(config);
   } catch (error) {
-    token = "";
-    sessionStorage.removeItem(tokenKey);
+    if (error.status === 404) {
+      token = "";
+      storeAccessToken(tokenKey, "");
+    }
     loginMessage.textContent = humanError(error);
+  } finally {
+    submit.disabled = false;
   }
 }
 
@@ -128,7 +145,7 @@ function fillForm(next) {
     const editor = document.createElement("label");
     editor.className = "reaction-editor";
     editor.dataset.reactionId = reaction.id;
-    editor.innerHTML = `<span class="sr-only"></span><input data-reaction-emoji maxlength="24" required /><input data-reaction-label maxlength="60" required />`;
+    editor.innerHTML = `<span class="visually-hidden"></span><input data-reaction-emoji maxlength="24" required /><input data-reaction-label maxlength="60" required />`;
     editor.querySelector("span").textContent = reaction.label;
     editor.querySelector("[data-reaction-emoji]").setAttribute("aria-label", `Emoji : ${reaction.label}`);
     editor.querySelector("[data-reaction-label]").setAttribute("aria-label", `Libellé : ${reaction.label}`);
@@ -174,7 +191,7 @@ function addPollEditor(poll) {
   editor.className = "poll-editor";
   editor.dataset.pollId = poll.id;
   editor.innerHTML = `
-    <legend class="sr-only">Sondage</legend>
+    <legend class="visually-hidden">Sondage</legend>
     <label>Titre court<input data-poll-prompt maxlength="80" required /></label>
     <label>Question<input data-poll-question maxlength="240" required /></label>
     <label>Choix, un par ligne<textarea data-poll-options rows="3" required></textarea></label>
@@ -258,6 +275,8 @@ function numberValue(name) {
 
 async function request(path, options = {}) {
   const response = await fetch(path, {
+    cache: "no-store",
+    signal: AbortSignal.timeout(15000),
     ...options,
     headers: {
       Authorization: `Bearer ${token}`,
@@ -265,15 +284,21 @@ async function request(path, options = {}) {
     },
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(response.status === 404 ? "Code d’administration absent ou incorrect" : data.error || "Les paramètres n’ont pas été enregistrés");
+  if (!response.ok) {
+    const error = new Error(response.status === 404 ? "Code d’administration absent ou incorrect" : data.error || "Les paramètres n’ont pas été enregistrés");
+    error.status = response.status;
+    throw error;
+  }
   return data;
 }
 
 function humanError(error) {
   const message = String(error?.message || error);
   if (message.includes("request too large")) return "Configuration trop longue : réduisez le nombre de sondages ou la longueur des textes";
-  if (message.includes("token")) return message;
-  return message || "Échec de l’opération. Réessayez.";
+  if (message.startsWith("Chaque sondage") || message.includes("administration")) return message;
+  if (message.includes("deck URL")) return "Utilisez une adresse HTTPS complète, sans identifiants.";
+  if (message.includes("invalid event configuration")) return "Vérifiez les champs et la longueur des textes avant d’enregistrer.";
+  return "Échec de l’opération. Vérifiez votre connexion et réessayez.";
 }
 
 if (token) void loadConfig();

@@ -158,7 +158,9 @@ class CallInPanel extends HTMLElement {
   }
 
   #forwardKey = (event) => {
-    if (event.source !== this.#frame.contentWindow || event.data?.type !== "live-deck-key") return;
+    if (event.source !== this.#frame.contentWindow || event.origin !== new URL(this.#frame.src).origin ||
+        event.data?.type !== "live-deck-key" || this.hasAttribute("collapsed") ||
+        !["ArrowLeft", "ArrowRight", "PageUp", "PageDown", "Home", "End", " "].includes(event.data.key)) return;
     document.dispatchEvent(new KeyboardEvent("keydown", { key: event.data.key, bubbles: true }));
   };
 }

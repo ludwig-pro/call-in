@@ -30,14 +30,17 @@
   </head>
   <body data-locale="fr">
     <header class="demo-toolbar">
-      <a class="demo-brand" href="/fr/" aria-label="Accueil Call-in BordeauxJS">
-        <span class="bjs-wordmark">Bordeaux<span class="bjs-tile">JS</span></span>
-        <b>Call-in / Démo</b>
-      </a>
+      <h1 class="demo-heading">
+        <a class="demo-brand" href="/fr/">
+          <span class="bjs-wordmark">Bordeaux<span class="bjs-tile">JS</span></span>
+          <b>Call-in / Démo</b>
+          <span class="visually-hidden">Retour à l’accueil</span>
+        </a>
+      </h1>
       <span class="demo-state">Démo publique · remise à zéro chaque jour</span>
       <nav aria-label="Outils de démonstration">
         <button type="button" data-fullscreen>Plein écran</button>
-        <a class="toolbar-primary" href="/fr/#create">Créer mon événement ↗</a>
+        <a class="toolbar-primary" href="/fr/#create">Créer mon événement <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M4 16 16 4M4 4h12v12"/></svg></a>
       </nav>
     </header>
     <main class="demo-layout">
@@ -45,7 +48,7 @@
         <iframe src="/fr/demo/slides/" title="Présentation d’exemple Call-in" allowfullscreen></iframe>
       </section>
       <aside class="response-pane" aria-label="Questions de la démonstration">
-        <iframe src="/fr/demo/dashboard/" title="Tableau de bord de démonstration" allow="fullscreen"></iframe>
+        <iframe src="/fr/demo/dashboard/" title="Tableau de bord de démonstration" allow="fullscreen; clipboard-write"></iframe>
       </aside>
     </main>
     <script type="module" src="/demo/demo.js"></script>

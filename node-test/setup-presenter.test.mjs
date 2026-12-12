@@ -53,11 +53,13 @@ test("presenter view loads a safe deck URL and exposes responsive dashboard cont
   assert.match(presentHtml, /data-toolbar-toggle/);
   assert.match(presentHtml, /data-toolbar-peek/);
   assert.match(presentHtml, /data-toolbar-peek-label/);
-  assert.match(presentHtml, /src="\/dashboard\/"/);
+  assert.doesNotMatch(presentHtml, /data-dashboard-frame[^>]*\ssrc=/);
+  assert.match(presentJs, /\.src = eventPage\("\/dashboard\/"\)/);
   assert.doesNotMatch(presentHtml, /data-audience-qr/);
-  assert.match(presentJs, /fetch\(eventApi\("\/config"\)\)/);
+  assert.match(presentJs, /fetch\(eventApi\("\/config"\),/);
+  assert.match(presentHtml, /data-present-error/);
   assert.match(presentJs, /productHome\.href = french \? "\/fr\/"/);
-  assert.match(presentJs, /productHome\.setAttribute\("aria-label", labels\.home\)/);
+  assert.match(presentJs, /productHome\.querySelector\("\[data-home-label\]"\)\.textContent = labels\.home/);
   assert.match(presentJs, /\["http:", "https:"\]/);
   assert.match(presentJs, /!parsed\.username && !parsed\.password/);
   assert.match(presentJs, /isHostedPdf\(deckUrl\)/);
@@ -93,8 +95,8 @@ test("moderator access is automatic for creators and accepts a full private link
   assert.match(moderatorHtml, /主持私密連結或存取碼/);
   assert.match(moderatorHtml, /不需要自己尋找存取碼/);
   assert.match(moderatorHtml, /主持權限不在公開講者網址裡/);
-  assert.match(moderatorJs, /function moderatorToken\(value\)/);
-  assert.match(moderatorJs, /new URLSearchParams\(parsed\.hash\.slice\(1\)\)\.get\("access"\)/);
+  assert.match(moderatorJs, /parseAccessToken\(/);
+  assert.match(setupJs, /parseAccessToken\(/);
   assert.match(moderatorJs, /\.\.\.\(token \? \{ Authorization: `Bearer \$\{token\}` \} : \{\}\)/);
   assert.match(moderatorJs, /async function bootstrap\(\)/);
 });

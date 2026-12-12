@@ -32,13 +32,44 @@ export function accessTokenKey(role) {
   return `live-deck:${eventContext.eventId || "self-hosted"}:${role}-token`;
 }
 
+function validToken(value) {
+  return value && value.length >= 24 && value.length <= 256 && !/[\s\x00-\x1f\x7f]/.test(value) ? value : "";
+}
+
+// Accept a pasted private link only for this exact event and role.
+export function parseAccessToken(value) {
+  const trimmed = value.trim();
+  if (!trimmed.includes("://") && !trimmed.includes("#access=")) return validToken(trimmed);
+  try {
+    const parsed = new URL(trimmed, location.origin);
+    if (parsed.origin !== location.origin || parsed.pathname !== location.pathname || parsed.username || parsed.password) return "";
+    return validToken(new URLSearchParams(parsed.hash.slice(1)).get("access"));
+  } catch {
+    return "";
+  }
+}
+
 export function consumeAccessToken(role) {
   const key = accessTokenKey(role);
   const fragment = new URLSearchParams(location.hash.slice(1));
   const access = fragment.get("access");
-  if (access && access.length >= 24 && access.length <= 256) {
-    sessionStorage.setItem(key, access);
+  if (access !== null) {
+    // Drop the private fragment even if the browser blocks storage.
     history.replaceState(null, "", `${location.pathname}${location.search}`);
+    return validToken(access);
   }
-  return sessionStorage.getItem(key) || "";
+  try {
+    return validToken(sessionStorage.getItem(key));
+  } catch {
+    return "";
+  }
+}
+
+export function storeAccessToken(key, access) {
+  try {
+    if (access) sessionStorage.setItem(key, access);
+    else sessionStorage.removeItem(key);
+  } catch {
+    // Access for this page still works in memory.
+  }
 }
