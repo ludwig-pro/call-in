@@ -11,12 +11,17 @@ const urlInput = form.querySelector('input[name="deckUrl"]');
 const fileLabel = document.querySelector("[data-file-label]");
 const fileLabelDefault = fileLabel.textContent;
 const dropZone = document.querySelector("[data-drop-zone]");
+const submit = form.querySelector("button[type=submit]");
+const close = document.querySelector("[data-close-creator]");
+const title = form.querySelector("input[name=title]");
+const tabs = Array.from(form.querySelectorAll("[data-source-tab]"));
 const french = document.documentElement.lang.startsWith("fr");
 const english = document.documentElement.lang.startsWith("en");
 const t = (en, zh, fr) => french ? fr : english ? en : zh;
 let receiptLinks = {};
 let createdEvent;
 const copyDefault = new Map();
+const copyTimers = new Map();
 const startTitle = document.querySelector(".start-card h3");
 const startDescription = document.querySelector(".start-card p");
 const startTitleDefault = startTitle.textContent;
@@ -24,10 +29,28 @@ const startDescriptionDefault = startDescription.textContent;
 const initialSourceMode = document.querySelector('[data-source-tab][aria-selected="true"]')?.dataset.sourceTab || "upload";
 let sourceMode = initialSourceMode;
 
-document.querySelectorAll("[data-source-tab]").forEach((tab) => {
+tabs.forEach((tab, index) => {
+  const panel = form.querySelector(`[data-source-panel="${tab.dataset.sourceTab}"]`);
+  tab.id ||= `tab-${tab.dataset.sourceTab}`;
+  panel.id ||= `source-${tab.dataset.sourceTab}`;
+  panel.setAttribute("role", "tabpanel");
+  panel.setAttribute("aria-labelledby", tab.id);
+  tab.setAttribute("aria-controls", panel.id);
   tab.addEventListener("click", () => setSourceMode(tab.dataset.sourceTab));
+  tab.addEventListener("keydown", (event) => {
+    let next;
+    if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = tabs.length - 1;
+    else if (event.key === "ArrowRight") next = (index + 1) % tabs.length;
+    else if (event.key === "ArrowLeft") next = (index + tabs.length - 1) % tabs.length;
+    else return;
+    event.preventDefault();
+    tabs[next].click();
+    tabs[next].focus();
+  });
 });
 
+form.addEventListener("input", clearError);
 fileInput.addEventListener("change", () => updateFileLabel(fileInput.files?.[0]));
 for (const eventName of ["dragenter", "dragover"]) {
   dropZone.addEventListener(eventName, (event) => { event.preventDefault(); dropZone.classList.add("is-dragging"); });
@@ -37,7 +60,7 @@ for (const eventName of ["dragleave", "drop"]) {
 }
 dropZone.addEventListener("drop", (event) => {
   const file = event.dataTransfer?.files?.[0];
-  if (!file) return;
+  if (!file || fileInput.disabled) return;
   const transfer = new DataTransfer();
   transfer.items.add(file);
   fileInput.files = transfer.files;
@@ -46,8 +69,14 @@ dropZone.addEventListener("drop", (event) => {
 
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
-  const button = form.querySelector("button[type=submit]");
+  if (submit.disabled || !receipt.hidden) return;
+  clearError();
   const data = new FormData(form);
+  if (!title.value.trim()) {
+    title.focus();
+    return showError(t("Add an event title.", "請填寫活動名稱。", "Ajoutez un titre à l’événement."));
+  }
+  data.set("title", title.value.trim());
   const file = fileInput.files?.[0];
   if (sourceMode === "upload") {
     data.delete("deckUrl");
@@ -64,7 +93,7 @@ form.addEventListener("submit", async (event) => {
     data.delete("deckFile");
     data.delete("deckUrl");
   }
-  button.disabled = true;
+  setCreating(true);
   message.textContent = t(sourceMode === "upload" ? "Uploading your PDF and creating the event…" : "Creating your event…", sourceMode === "upload" ? "正在上傳 PDF 並建立叩應…" : "正在建立叩應…", sourceMode === "upload" ? "Import du PDF et création de l’événement…" : "Création de l’événement…");
   try {
     const progress = message.textContent;
@@ -72,27 +101,33 @@ form.addEventListener("submit", async (event) => {
       message.textContent = t("Verifying…", "正在驗證…", "Vérification anti-robot en cours…");
     });
     message.textContent = progress;
-    const response = await fetch("/api/events", { method: "POST", headers, body: data });
+    const response = await fetch("/api/events", { method: "POST", headers, body: data, signal: AbortSignal.timeout(120000) });
     const result = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(result.error || t("The event was not created", "叩應沒有建立成功", "L’événement n’a pas été créé"));
     showReceipt(result);
   } catch (error) {
-    message.textContent = humanError(error);
+    showError(humanError(error));
   } finally {
-    button.disabled = false;
+    setCreating(false);
   }
 });
 
 document.querySelectorAll("[data-copy]").forEach((button) => {
   copyDefault.set(button, button.textContent);
+  button.setAttribute("aria-live", "polite");
   button.addEventListener("click", async () => {
     const value = receiptLinks[button.dataset.copy];
     if (!value) return;
     try {
       await navigator.clipboard.writeText(value);
-      button.textContent = t("Copied", "已複製", "Copié");
-      setTimeout(() => { button.textContent = copyDefault.get(button); }, 1600);
+      if (value !== receiptLinks[button.dataset.copy]) return;
+      clearTimeout(copyTimers.get(button));
+      button.textContent = t("Copied", "已複製", "Lien copié");
+      button.classList.add("copied");
+      copyTimers.set(button, setTimeout(() => resetCopy(button), 1600));
     } catch {
+      if (value !== receiptLinks[button.dataset.copy]) return;
+      resetCopy(button);
       button.textContent = t("Copy the link above", "請長按上方連結複製", "Copiez le lien ci-dessus");
     }
   });
@@ -103,15 +138,15 @@ document.querySelectorAll('[data-create-another], [data-open-creator], a[href="#
     if (receipt.hidden && (!deletedEvent || deletedEvent.hidden)) return;
     event.preventDefault();
     form.reset();
-    fileLabel.textContent = fileLabelDefault;
+    clearReceipt();
+    updateFileLabel(null);
     message.textContent = "";
     setSourceMode(initialSourceMode);
-    receipt.hidden = true;
     if (deletedEvent) deletedEvent.hidden = true;
     createPanel.hidden = false;
     if (location.hash !== "#create") history.pushState(null, "", "#create");
-    createPanel.scrollIntoView({ behavior: "smooth", block: "start" });
-    form.querySelector('input[name="title"]')?.focus({ preventScroll: true });
+    createPanel.scrollIntoView({ block: "start" });
+    title.focus({ preventScroll: true });
   });
 });
 
@@ -122,27 +157,55 @@ if (deletePanel) {
     apiBase: `/api/events/${createdEvent.eventId}`,
     token: new URLSearchParams(new URL(receiptLinks.setup).hash.slice(1)).get("access"),
   }), () => {
-    receiptLinks = {};
-    createdEvent = null;
-    receipt.querySelectorAll("a[target]").forEach((link) => link.removeAttribute("href"));
-    receipt.querySelector("[data-audience-qr]").removeAttribute("src");
-    receipt.hidden = true;
+    clearReceipt();
     deletedEvent.hidden = false;
     deletedEvent.querySelector("h2").focus();
   });
 }
 
+function resetCopy(button) {
+  clearTimeout(copyTimers.get(button));
+  copyTimers.delete(button);
+  button.classList.remove("copied");
+  button.textContent = copyDefault.get(button);
+}
+
+function clearReceipt() {
+  receipt.hidden = true;
+  receiptLinks = {};
+  createdEvent = null;
+  receipt.querySelectorAll("a[target]").forEach((link) => link.removeAttribute("href"));
+  receipt.querySelector("[data-audience-qr]").removeAttribute("src");
+  for (const button of copyDefault.keys()) resetCopy(button);
+}
+
+function setCreating(busy) {
+  // Keep the Turnstile widget interactive while the submitted fields are locked.
+  submit.disabled = busy;
+  if (close) close.disabled = busy;
+  tabs.forEach((tab) => { tab.disabled = busy; });
+  title.readOnly = busy;
+  form.querySelector("textarea").readOnly = busy;
+  fileInput.disabled = busy || sourceMode !== "upload";
+  urlInput.disabled = busy || sourceMode !== "url";
+}
+
 function setSourceMode(mode) {
+  clearError();
   sourceMode = mode === "url" || mode === "none" ? mode : "upload";
-  document.querySelectorAll("[data-source-tab]").forEach((tab) => tab.setAttribute("aria-selected", String(tab.dataset.sourceTab === sourceMode)));
+  tabs.forEach((tab) => {
+    const selected = tab.dataset.sourceTab === sourceMode;
+    tab.setAttribute("aria-selected", String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+  });
   document.querySelectorAll("[data-source-panel]").forEach((panel) => { panel.hidden = panel.dataset.sourcePanel !== sourceMode; });
   fileInput.disabled = sourceMode !== "upload";
   urlInput.disabled = sourceMode !== "url";
 }
 
 function updateFileLabel(file) {
-  if (!file) return;
-  fileLabel.textContent = `${file.name} · ${formatBytes(file.size)}`;
+  clearError();
+  fileLabel.textContent = file ? `${file.name} · ${formatBytes(file.size)}` : fileLabelDefault;
 }
 
 function showReceipt(result) {
@@ -166,11 +229,21 @@ function showReceipt(result) {
     : `這場叩應${result.deckMode === "upload" ? "與上傳的簡報" : ""}會在 ${new Intl.DateTimeFormat("zh-TW", { dateStyle: "long", timeStyle: "short" }).format(expiryDate)} 自動刪除。`;
   createPanel.hidden = true;
   receipt.hidden = false;
-  receipt.scrollIntoView({ behavior: "smooth", block: "start" });
+  const heading = receipt.querySelector("[data-receipt-title]");
+  heading.tabIndex = -1;
+  heading.focus({ preventScroll: true });
+  receipt.scrollIntoView({ block: "start" });
 }
 
 function setLink(selector, href, label) { const link = document.querySelector(selector); link.href = href; if (label) link.textContent = label; }
-function showError(value) { message.textContent = value; }
+function clearError() {
+  if (message.classList.contains("error")) message.textContent = "";
+  message.classList.remove("error");
+}
+function showError(value) {
+  message.classList.add("error");
+  message.textContent = value;
+}
 function normalizeDeckUrl(value) {
   const trimmed = value.trim();
   if (!trimmed) return "";

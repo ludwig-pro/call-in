@@ -6,7 +6,8 @@
     <meta name="theme-color" content="#f6f5f0" />
     <link rel="icon" type="image/svg+xml" href="/brand/call-in-mark.svg" />
     <title>Call-in moderation</title>
-    <link rel="stylesheet" href="/style.css" />
+    <link rel="modulepreload" href="/event-context.js" />
+    <link rel="modulepreload" href="/live.js" />
     <link rel="stylesheet" href="/brand/affiche.css" />
     <link rel="stylesheet" href="/moderate/moderate.css" />
     <script src="/brand/theme.js"></script>
@@ -18,7 +19,7 @@
           <span class="bjs-wordmark">Bordeaux<span class="bjs-tile">JS</span></span>
         </a>
         <div class="moderator-header-actions">
-          <div class="moderator-status" data-moderator-status data-zh="尚未連線">Signed out</div>
+          <div class="moderator-status" role="status" data-moderator-status data-zh="尚未連線">Signed out</div>
           <button class="theme-toggle" type="button" data-theme-toggle data-light-label="Switch to light theme" data-dark-label="Switch to dark theme" aria-label="Switch to dark theme">☾</button>
         </div>
       </div>
@@ -32,7 +33,7 @@
         <h2 data-zh="開啟主持控制台">Open the moderation controls</h2>
         <p data-zh="如果你剛建立這場活動，請從建立完成頁按「開啟主持控制台」，系統會直接登入。協作者可以貼上收到的整條主持私密連結，不需要自己尋找存取碼。">If you just created this event, use “Open moderation” on the completion page and you will be signed in automatically. Collaborators can paste the full private moderation link instead of finding a token inside it.</p>
         <aside class="access-help"><strong data-zh="主持權限不在公開講者網址裡">Moderator access is not included in the public presenter URL</strong><span data-zh="這可以避免投影或分享講者畫面時洩漏管理權限。">This prevents moderation access from leaking when the presenter view is projected or shared.</span></aside>
-        <form data-login-form>
+        <form data-login-form method="post">
           <label for="moderator-token" data-zh="主持私密連結或存取碼">Private moderation link or token</label>
           <input id="moderator-token" name="token" type="password" minlength="24" required autocomplete="off" placeholder="https://…/moderate/#access=…" />
           <button class="primary" type="submit" data-zh="開啟主持控制台">Open moderation</button>
@@ -42,7 +43,7 @@
 
       <div data-moderator-app hidden>
         <section class="session-controls">
-          <div><div class="eyebrow" data-zh="活動狀態">SESSION MODE</div><h2 data-zh="控制新的提問">Control new questions</h2></div>
+          <div class="session-heading"><h2 data-zh="控制新的提問">Control new questions</h2><button type="button" data-sign-out>Sign out</button></div>
           <div class="mode-grid" data-mode-grid>
             <button data-mode="open" data-zh="開放">Open</button>
             <button data-mode="slow" data-zh="慢速">Slow</button>
@@ -50,14 +51,25 @@
             <button data-mode="paused" data-zh="暫停">Pause</button>
             <button data-mode="closed" data-zh="關閉">Close</button>
           </div>
+          <p data-mode-help></p>
         </section>
 
         <section class="moderator-queue">
           <div class="moderator-section-head">
-            <div><div class="eyebrow" data-zh="問題佇列">QUESTION QUEUE</div><h2 data-zh="最新與暫不公開的問題優先">Newest and held first</h2></div>
-            <button class="quiet" type="button" data-refresh data-zh="重新整理">Refresh</button>
+            <h2 data-zh="問題佇列">Questions</h2>
+            <div class="queue-controls">
+              <select data-visibility aria-label="Filter questions">
+                <option value="all">All</option>
+                <option value="pending">Waiting</option>
+                <option value="public">Public</option>
+                <option value="author_only">Hidden</option>
+              </select>
+              <button class="quiet" type="button" data-refresh data-zh="重新整理">Refresh</button>
+            </div>
           </div>
+          <div data-action-message role="status"></div>
           <div class="moderator-questions" data-moderator-questions></div>
+          <p class="empty" data-moderator-empty hidden></p>
         </section>
       </div>
     </main>

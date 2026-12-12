@@ -12,11 +12,15 @@ Call-in permet au public d’un meetup de poser des questions en direct et de so
 
 Conservez les liens de configuration et de modération obtenus à la création. Partagez le lien public ou le QR code avec les participants et le lien privé de modération avec l’équipe qui en a besoin.
 
+Sur un ordinateur partagé, utilisez **Se déconnecter** dans la modération et dans les paramètres, puis fermez les onglets privés et la page de confirmation. Les liens privés déjà copiés restent valables jusqu’à la suppression ou à l’expiration de l’événement.
+
+Le public peut trier les questions par date ou par nombre de soutiens. La coche sur fond jaune confirme que le serveur a bien enregistré un soutien. Un second clic permet de le retirer. Pour envoyer une question au clavier, utilisez Ctrl + Entrée ou ⌘ + Entrée. En cas de coupure, le brouillon reste disponible tant que la page reste ouverte.
+
 Le lien privé de configuration permet de supprimer l’événement et ses données à tout moment. Les événements expirent automatiquement après sept jours. La démo est publique et se réinitialise chaque jour.
 
 ## Développer en local
 
-Le projet nécessite Node.js 22.13 ou une version supérieure, ainsi que npm.
+Le projet nécessite Node.js 22.19 ou une version supérieure, ainsi que npm.
 
 ```sh
 git clone https://github.com/ludwig-pro/call-in.git

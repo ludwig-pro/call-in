@@ -1,10 +1,9 @@
+import { wireFullscreen } from "../fullscreen.js";
 import { eventApi, eventContext, eventPage } from "../event-context.js";
-import { localizeConfig } from "../i18n.js";
+import { createLocale, localizeConfig } from "../i18n.js";
 
-const config = localizeConfig(await fetch(eventApi("/config")).then((response) => {
-  if (!response.ok) throw new Error("config unavailable");
-  return response.json();
-}));
+const config = await loadConfig();
+document.body.removeAttribute("aria-busy");
 const deckUrl = validDeckUrl(config.deckUrl) ? config.deckUrl : "";
 const deckFrame = document.querySelector("[data-deck-frame]");
 const productHome = document.querySelector("[data-product-home]");
@@ -44,7 +43,7 @@ document.querySelector("[data-dashboard-frame]").src = eventPage("/dashboard/");
 document.documentElement.lang = french ? "fr" : english ? "en" : "zh-Hant-TW";
 document.title = `${config.title} · ${labels.presenter}`;
 productHome.href = french ? "/fr/" : english ? "/en/" : "/";
-productHome.setAttribute("aria-label", labels.home);
+productHome.querySelector("[data-home-label]").textContent = labels.home;
 document.querySelector("[data-event-title]").textContent = config.title;
 document.querySelector("[data-event-title]").title = config.title;
 status.textContent = noDeck ? (french ? "Questions en direct" : english ? "Live questions" : "即時問題") : labels.loading;
@@ -99,6 +98,7 @@ window.addEventListener("message", (event) => {
 
 toggle.addEventListener("click", () => {
   const collapsed = document.body.classList.toggle("dashboard-collapsed");
+  dashboardPane.inert = collapsed;
   const nextLabel = collapsed ? labels.showDashboard : labels.hideDashboard;
   dashboardToggleLabel.textContent = nextLabel;
   toggle.title = nextLabel;
@@ -112,14 +112,33 @@ function setToolbarCollapsed(collapsed, moveFocus = false) {
   document.body.classList.toggle("toolbar-collapsed", collapsed);
   document.querySelector(".present-toolbar").inert = collapsed;
   toolbarToggle.setAttribute("aria-expanded", String(!collapsed));
-  sessionStorage.setItem("call-in-toolbar-collapsed", String(collapsed));
+  try { sessionStorage.setItem("call-in-toolbar-collapsed", String(collapsed)); } catch {}
   if (moveFocus) (collapsed ? toolbarPeek : toolbarToggle).focus();
 }
 
-document.querySelector("[data-fullscreen]").addEventListener("click", async () => {
-  if (document.fullscreenElement) await document.exitFullscreen();
-  else await document.documentElement.requestFullscreen();
-});
+wireFullscreen(document.querySelector("[data-fullscreen]"));
+
+async function loadConfig() {
+  const notice = document.querySelector("[data-present-error]");
+  const retry = notice.querySelector("button");
+  const { text } = createLocale({ locale: document.documentElement.lang });
+  while (true) {
+    try {
+      const response = await fetch(eventApi("/config"), { cache: "no-store", signal: AbortSignal.timeout(12000) });
+      if (!response.ok) throw new Error("config unavailable");
+      return localizeConfig(await response.json());
+    } catch {
+      notice.querySelector("p").textContent = text("Unable to load this presentation.", "簡報載入失敗。", "Impossible de charger cette présentation.");
+      retry.textContent = text("Try again", "重試", "Réessayer");
+      notice.hidden = false;
+      document.body.setAttribute("aria-busy", "false");
+      retry.focus();
+      await new Promise((resolve) => retry.addEventListener("click", resolve, { once: true }));
+      notice.hidden = true;
+      document.body.setAttribute("aria-busy", "true");
+    }
+  }
+}
 
 function validDeckUrl(value) {
   if (!value) return false;
@@ -144,4 +163,6 @@ function syncToolbarPeekPosition() {
   document.documentElement.style.setProperty("--dashboard-pane-width", `${dashboardPane.getBoundingClientRect().width}px`);
 }
 
-setToolbarCollapsed(sessionStorage.getItem("call-in-toolbar-collapsed") === "true");
+let startCollapsed = false;
+try { startCollapsed = sessionStorage.getItem("call-in-toolbar-collapsed") === "true"; } catch {}
+setToolbarCollapsed(startCollapsed);

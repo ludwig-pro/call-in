@@ -4,6 +4,9 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <meta name="theme-color" content="#f6f5f0" />
+    <link rel="preload" href="/brand/archivo-latin.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="modulepreload" href="/event-context.js" />
+    <link rel="modulepreload" href="/live.js" />
     <script src="/brand/theme.js"></script>
     <link rel="icon" type="image/svg+xml" href="/brand/call-in-mark.svg" />
     <link rel="stylesheet" href="/brand/affiche.css" />
@@ -29,8 +32,9 @@
   <body>
     <header class="audience-masthead">
       <div class="masthead-inner">
-        <a href="/fr/" class="audience-home" aria-label="Accueil BordeauxJS">
+        <a href="/fr/" class="audience-home">
           <span class="bjs-wordmark"><span class="audience-brand-name">Bordeaux</span><span class="bjs-tile">JS</span></span>
+          <span class="visually-hidden" data-home-label>Accueil de Call-in BordeauxJS</span>
         </a>
         <h1 class="event-heading"><span data-event-title>Questions du public</span></h1>
         <button class="theme-toggle" type="button" data-theme-toggle data-light-label="Activer le thème clair" data-dark-label="Activer le thème sombre" aria-label="Activer le thème sombre">☾</button>
@@ -38,26 +42,63 @@
     </header>
     <main class="page">
       <nav class="view-nav" aria-label="Participation">
-        <a href="#questions" data-show-list>Les questions</a>
+        <a href="#questions" data-show-list>Les questions <span data-list-count hidden></span></a>
         <a href="#poser" data-show-form aria-current="true">Poser une question</a>
       </nav>
       <p class="message" data-message role="status" aria-live="polite"></p>
+      <button class="retry" type="button" data-load-retry hidden>Recharger l’événement</button>
       <div class="participation">
         <section data-list-view aria-labelledby="list-title" hidden>
-          <h2 id="list-title" tabindex="-1">Questions du public</h2>
-          <p class="connection" data-connection role="status"></p>
+          <div class="list-heading">
+            <h2 id="list-title" tabindex="-1">Questions du public</h2>
+            <span class="question-count" data-list-count hidden></span>
+          </div>
+          <div class="list-tools">
+            <p class="connection" data-connection role="status">Connexion…</p>
+            <label class="sort">Trier par
+              <select data-sort>
+                <option value="recent">Plus récentes</option>
+                <option value="popular">Plus soutenues</option>
+              </select>
+            </label>
+          </div>
           <p class="list-error" data-list-error role="status" hidden></p>
           <button class="retry" type="button" data-retry hidden>Réessayer</button>
           <div class="questions" data-questions></div>
+          <p class="empty" data-empty>Chargement des questions…</p>
+          <template id="question-card">
+            <article class="question-card">
+              <p dir="auto"></p>
+              <div class="question-meta">
+                <small dir="auto"></small>
+                <button type="button" class="vote"><span></span>
+                  <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                    <path class="support-arrow" d="M4 10l6-6 6 6M10 4v13"/>
+                    <path class="support-check" d="M3 10l5 5 9-10" pathLength="1"/>
+                  </svg>
+                </button>
+              </div>
+            </article>
+          </template>
         </section>
         <section data-form-view aria-labelledby="form-title">
           <h2 id="form-title" tabindex="-1">Poser une question</h2>
-          <form id="question-form" method="post">
+          <p class="session-note" data-session-note role="status"></p>
+          <form id="question-form" method="post" aria-describedby="session-help">
             <label for="nickname">Votre pseudo</label>
-            <input id="nickname" name="nickname" autocomplete="nickname" minlength="1" maxlength="24" required placeholder="Comment vous appeler ?" />
-            <label for="question">Votre question</label>
-            <textarea id="question" name="question" minlength="4" maxlength="280" rows="5" required placeholder="Écrivez votre question…"></textarea>
-            <button type="submit" disabled>Envoyer <span aria-hidden="true">↗</span></button>
+            <input id="nickname" name="nickname" autocomplete="nickname" minlength="1" maxlength="24" required placeholder="Comment vous appeler ?" aria-describedby="nickname-help" />
+            <small id="nickname-help">Il sera visible avec votre question.</small>
+            <div class="question-label">
+              <label for="question">Votre question</label>
+              <span class="character-count" data-count aria-hidden="true">0 / 280</span>
+            </div>
+            <textarea id="question" name="question" minlength="4" maxlength="280" rows="5" required placeholder="Écrivez votre question…" aria-describedby="question-help"></textarea>
+            <small id="question-help">De 4 à 280 caractères.</small>
+            <button type="submit" disabled>
+              <span data-submit-label>Envoyer</span>
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg>
+            </button>
+            <small id="session-help"></small>
           </form>
         </section>
       </div>

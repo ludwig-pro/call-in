@@ -96,6 +96,9 @@ type HostedDeckRow = {
 const maxHostedPdfBytes = 20 * 1024 * 1024;
 const hostedPdfChunkBytes = 1024 * 1024;
 const maxHostedPdfBytesPerDay = 400 * 1024 * 1024;
+type LiveUpdate =
+  | { type: "upvote"; data: { questionId: string; upvotes: number; updatedAt: number } }
+  | { type: "moderation-activity"; data: { updatedAt: number } };
 
 type ExportData = {
   exportedAt: number;
@@ -116,6 +119,7 @@ export class LiveSession extends DurableObject<Env> {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
     this.initializeSchema();
     this.hostedEventDeleted = ctx.storage.kv.get<boolean>("hostedEventDeleted") === true;
   }
@@ -314,6 +318,11 @@ export class LiveSession extends DurableObject<Env> {
         );
       });
     }
+    // Both indexes also apply to existing rooms after the v9 column migration.
+    this.ctx.storage.sql.exec(`
+      CREATE INDEX IF NOT EXISTS idx_questions_visibility_created ON questions(visibility, created_at);
+      CREATE INDEX IF NOT EXISTS idx_question_votes_voter ON question_votes(voter_id, question_id);
+    `);
   }
 
   eventConfig(): PublicEventConfig {
@@ -548,7 +557,12 @@ export class LiveSession extends DurableObject<Env> {
    * 但不設 100 則上限、依提出順序排列；interview 用公開顯示名稱加鏡頭標記，不含 voter_id。
    */
   async exportTttcCsv(): Promise<string> {
-    const cell = (value: string) => `"${value.replaceAll('"', '""')}"`;
+    this.assertEventAvailable();
+    // CSV quoting alone doesn't force spreadsheets to read a cell as text.
+    const cell = (value: string) => {
+      const prefix = /^\s*[=+@-]/.test(value) ? "'" : "";
+      return `"${prefix}${value.replaceAll('"', '""')}"`;
+    };
     const rows = this.ctx.storage.sql
       .exec<QuestionRow>(`
         SELECT
@@ -593,12 +607,10 @@ export class LiveSession extends DurableObject<Env> {
         SELECT
           q.id, q.voter_id, q.text, q.nickname, q.lens, q.created_at,
           q.visibility, q.publish_at, q.moderation_reason, q.moderated_at,
-          COUNT(qv.question_id) AS upvotes
+          (SELECT COUNT(*) FROM question_votes qv WHERE qv.question_id = q.id) AS upvotes
         FROM questions q
-        LEFT JOIN question_votes qv ON qv.question_id = q.id
         WHERE q.visibility = 'public'
-        GROUP BY q.id
-        ORDER BY q.created_at DESC
+        ORDER BY q.created_at DESC, q.rowid DESC
         LIMIT 100
       `)
       .toArray()
@@ -657,6 +669,7 @@ export class LiveSession extends DurableObject<Env> {
   }
 
   async participantState(voterId: string): Promise<ParticipantState> {
+    this.assertEventAvailable();
     assertVoterId(voterId);
     const participant = this.getParticipantRow(voterId);
     const questions = this.ctx.storage.sql
@@ -664,12 +677,10 @@ export class LiveSession extends DurableObject<Env> {
         SELECT
           q.id, q.voter_id, q.text, q.nickname, q.lens, q.created_at,
           q.visibility, q.publish_at, q.moderation_reason, q.moderated_at,
-          COUNT(qv.question_id) AS upvotes
+          (SELECT COUNT(*) FROM question_votes qv WHERE qv.question_id = q.id) AS upvotes
         FROM questions q
-        LEFT JOIN question_votes qv ON qv.question_id = q.id
         WHERE q.voter_id = ?
-        GROUP BY q.id
-        ORDER BY q.created_at DESC
+        ORDER BY q.created_at DESC, q.rowid DESC
         LIMIT 100
       `, voterId)
       .toArray()
@@ -680,7 +691,7 @@ export class LiveSession extends DurableObject<Env> {
          FROM question_votes qv
          JOIN questions q ON q.id = qv.question_id
          WHERE qv.voter_id = ? AND q.visibility = 'public'
-         ORDER BY q.created_at DESC
+         ORDER BY q.created_at DESC, q.rowid DESC
          LIMIT 100`,
         voterId,
       )
@@ -852,9 +863,11 @@ export class LiveSession extends DurableObject<Env> {
         publishAt,
       };
     });
-    this.snapshotCache = null;
+    if (submission.visibility === "public") this.snapshotCache = null;
     if (submission.publishAt) await this.scheduleNextAlarm();
-    const snapshot = await this.broadcastSnapshot();
+    const snapshot = await this.broadcastSnapshot(undefined, submission.visibility === "public"
+      ? undefined
+      : { type: "moderation-activity", data: { updatedAt: now } });
     const { publishAt: _publishAt, ...ownQuestion } = submission;
     return { snapshot, submission: ownQuestion };
   }
@@ -897,7 +910,18 @@ export class LiveSession extends DurableObject<Env> {
       );
       if (question) question.upvotes = Math.max(0, question.upvotes - 1);
     }
-    return this.broadcastSnapshot(this.touch(snapshot));
+    if (!question) return snapshot; // Older than the public window of 100 questions.
+    this.touch(snapshot);
+    return this.broadcastSnapshot(snapshot, {
+      type: "upvote",
+      data: { questionId, upvotes: question.upvotes, updatedAt: snapshot.updatedAt },
+    });
+  }
+
+  async setSupport(questionId: string, voterId: string, supported: boolean) {
+    const snapshot = await this.upvote(questionId, voterId, supported);
+    const upvotes = snapshot.questions.find((item) => item.id === questionId)?.upvotes ?? null;
+    return { questionId, supported, upvotes, updatedAt: snapshot.updatedAt };
   }
 
   async flagQuestion(
@@ -986,9 +1010,15 @@ export class LiveSession extends DurableObject<Env> {
     assertVoterId(voterId);
     if (!REACTION_KINDS.has(kind)) throw new Error("invalid reaction");
     const now = Date.now();
+    // Entries are ordered by last use. Discard expired windows in amortized O(1).
+    for (const [id, times] of this.reactionWindows) {
+      if (now - times.at(-1)! < 10_000) break;
+      this.reactionWindows.delete(id);
+    }
     const window = (this.reactionWindows.get(voterId) ?? []).filter((time) => now - time < 10_000);
     if (window.length >= 3) throw new Error("reaction rate limit reached");
     window.push(now);
+    this.reactionWindows.delete(voterId);
     this.reactionWindows.set(voterId, window);
     const id = crypto.randomUUID();
     this.ctx.storage.sql.exec(
@@ -1012,6 +1042,7 @@ export class LiveSession extends DurableObject<Env> {
   }
 
   async moderatorSnapshot(): Promise<ModeratorSnapshot> {
+    this.assertEventAvailable();
     const flagThreshold = this.flagThreshold();
     const questions = this.ctx.storage.sql
       .exec<QuestionRow>(`
@@ -1054,6 +1085,7 @@ export class LiveSession extends DurableObject<Env> {
     action: "hide" | "restore",
     reason: ModerationReason,
   ): Promise<ModeratorSnapshot> {
+    this.assertEventAvailable();
     if (!isUuid(questionId)) throw new Error("invalid question");
     const row = this.ctx.storage.sql
       .exec<{ voter_id: string }>("SELECT voter_id FROM questions WHERE id = ?", questionId)
@@ -1082,6 +1114,7 @@ export class LiveSession extends DurableObject<Env> {
     action: "slow" | "review" | "mute" | "restore",
     reason: ModerationReason,
   ): Promise<ModeratorSnapshot> {
+    this.assertEventAvailable();
     assertVoterId(voterId);
     const participant = this.getParticipantRow(voterId);
     if (!participant) throw new Error("participant not found");
@@ -1141,6 +1174,7 @@ export class LiveSession extends DurableObject<Env> {
   }
 
   async exportData(): Promise<ExportData> {
+    this.assertEventAvailable();
     const questions = this.ctx.storage.sql
       .exec<ExportData["questions"][number]>(`
         SELECT
@@ -1224,13 +1258,9 @@ export class LiveSession extends DurableObject<Env> {
       return new Response("expected websocket", { status: 426 });
     }
     const pair = new WebSocketPair();
-    this.ctx.acceptWebSocket(pair[1]);
+    this.ctx.acceptWebSocket(pair[1], url.searchParams.get("updates") === "compact" ? ["compact"] : []);
     pair[1].send(JSON.stringify({ type: "snapshot", data: await this.snapshot() }));
     return new Response(null, { status: 101, webSocket: pair[0] });
-  }
-
-  webSocketMessage(socket: WebSocket, message: string | ArrayBuffer): void {
-    if (message === "ping") socket.send("pong");
   }
 
   webSocketError(socket: WebSocket, error: unknown): void {
@@ -1487,12 +1517,20 @@ export class LiveSession extends DurableObject<Env> {
     return snapshot;
   }
 
-  private async broadcastSnapshot(snapshot?: SessionSnapshot): Promise<SessionSnapshot> {
+  private async broadcastSnapshot(snapshot?: SessionSnapshot, update?: LiveUpdate): Promise<SessionSnapshot> {
     const currentSnapshot = snapshot ?? (await this.snapshot());
-    const payload = JSON.stringify({ type: "snapshot", data: currentSnapshot });
+    // The initial message is always a snapshot. Older clients also expect a
+    // snapshot for every change. Only encode one if a listener needs it.
+    const compact = update && JSON.stringify(update);
+    let full: string | undefined;
     for (const socket of this.ctx.getWebSockets()) {
       try {
-        socket.send(payload);
+        if (compact && this.ctx.getTags(socket).includes("compact")) {
+          socket.send(compact);
+        } else {
+          full ??= JSON.stringify({ type: "snapshot", data: currentSnapshot });
+          socket.send(full);
+        }
       } catch (error) {
         console.error(JSON.stringify({ message: "snapshot broadcast failed", error: String(error) }));
       }

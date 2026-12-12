@@ -1,4 +1,3 @@
-document.querySelector("[data-fullscreen]")?.addEventListener("click", async () => {
-  if (document.fullscreenElement) await document.exitFullscreen();
-  else await document.documentElement.requestFullscreen();
-});
+import { wireFullscreen } from "../fullscreen.js";
+
+wireFullscreen(document.querySelector("[data-fullscreen]"));

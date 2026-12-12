@@ -1,4 +1,3 @@
-html { color-scheme: light; }
 body { min-height: 100dvh; }
 .example-slide {
   min-height: 100dvh;
@@ -7,8 +6,8 @@ body { min-height: 100dvh; }
   justify-content: center;
   gap: clamp(.8rem, 3vmin, 2.5rem);
   padding: clamp(1rem, 5vmin, 5rem);
-  background: #f6f5f0;
-  color: #111;
+  background: var(--paper);
+  color: var(--ink);
 }
 .slide-imprint {
   display: flex;
@@ -24,13 +23,25 @@ body { min-height: 100dvh; }
 .slide-imprint .bjs-wordmark { font-size: clamp(.85rem, 3vmin, 1.5rem); }
 .example-slide h1 {
   margin: 0;
-  font-size: clamp(2.2rem, min(10vw, 16vmin), 9rem);
+  font-size: min(10vw, 16vmin, 9rem);
   font-weight: 900;
   font-stretch: 125%;
-  letter-spacing: -.055em;
-  line-height: .9;
+  letter-spacing: -.04em;
+  line-height: .94;
   text-transform: uppercase;
 }
-.example-slide h1 span { background: #f7df1e; padding-right: .06em; }
-.example-slide p { max-width: 36ch; margin: 0; font-size: clamp(1rem, 3vmin, 2rem); font-weight: 600; }
+.example-slide h1 span { background: var(--yellow); color: #111; padding-right: .06em; }
+.slide-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 1.5rem; margin-top: 1rem; }
+.slide-actions a { display: inline-flex; gap: 1.5rem; align-items: center; justify-content: space-between; min-height: 48px; padding: 14px 18px; background: var(--yellow); color: #111; border: 2px solid #111; font-weight: 900; font-size: 1rem; text-decoration: none; text-transform: uppercase; }
+.slide-actions a:hover { background: #111; color: var(--yellow); border-color: var(--yellow); }
+.slide-actions p { max-width: 34ch; margin: 0; color: var(--muted); font-size: 1rem; line-height: 1.35; font-weight: 600; }
+@media (prefers-reduced-motion: no-preference) {
+  .slide-actions svg { transition: transform 150ms ease-out; }
+  .slide-actions a:hover svg { transform: translateX(4px); }
+}
+@media (max-width: 650px), (max-height: 350px) {
+  .slide-imprint, .slide-actions p { display: none; }
+  .slide-actions { margin-top: .5rem; }
+  .slide-actions a { font-size: .88rem; padding: 10px 12px; }
+}
 .stage { position: fixed; inset: 0; overflow: auto; }

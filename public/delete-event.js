@@ -15,6 +15,7 @@ export function wireEventDeletion(panel, getAccess, onDeleted) {
   });
 
   cancel.addEventListener("click", () => dialog.close());
+  dialog.addEventListener("close", () => { access = null; });
   dialog.addEventListener("cancel", (event) => {
     if (confirm.disabled) event.preventDefault();
   });

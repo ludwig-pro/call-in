@@ -1,358 +1,440 @@
 import { eventApi, eventContext } from "./event-context.js";
+import { reconcileRows, setText, watchLive } from "./live.js";
 
 const form = document.querySelector("#question-form");
 const nickname = document.querySelector("#nickname");
 const question = document.querySelector("#question");
 const submitButton = form.querySelector("button[type=submit]");
+const submitLabel = form.querySelector("[data-submit-label]");
+const counter = form.querySelector("[data-count]");
+const sessionNote = document.querySelector("[data-session-note]");
+const sessionHelp = document.querySelector("#session-help");
 const message = document.querySelector("[data-message]");
 const formView = document.querySelector("[data-form-view]");
 const listView = document.querySelector("[data-list-view]");
 const questionsRoot = document.querySelector("[data-questions]");
+const cardTemplate = document.querySelector("#question-card");
+const empty = document.querySelector("[data-empty]");
+const sort = document.querySelector("[data-sort]");
+const counts = document.querySelectorAll("[data-list-count]");
 const listError = document.querySelector("[data-list-error]");
 const retryButton = document.querySelector("[data-retry]");
+const loadRetry = document.querySelector("[data-load-retry]");
 const connection = document.querySelector("[data-connection]");
 const listLink = document.querySelector("[data-show-list]");
 const formLink = document.querySelector("[data-show-form]");
 const wideLayout = window.matchMedia("(min-width: 800px)");
 const eventTitle = document.querySelector("[data-event-title]");
 const eventHeading = eventTitle.parentElement;
+const rows = new Map();
+const busyVotes = new Set();
+if (eventContext.demo) {
+  const home = document.querySelector(".audience-home");
+  home.href = eventContext.eventBase + "/";
+  home.querySelector("[data-home-label]").textContent = "Revenir à la démo de Call-in BordeauxJS";
+}
 
-const state = {
-  view: location.hash === "#questions" ? "list" : "form",
-  voterId: null,
-  voterKey: "",
-  snapshot: null,
-  personal: null,
-  personalError: false,
-  snapshotError: false,
-  configReady: false,
-  notice: "",
-  noticeIsError: false,
-  connected: false,
-  socket: null,
-  reconnectTimer: null,
-  snapshotVersion: 0,
-  personalRequest: 0,
-  operations: { submit: false, votes: new Set(), personalSync: false },
-};
+let config;
+let voterId;
+let voterKey;
+let personal;
+let snapshot;
+let snapshotVersion = 0;
+let personalRequest = 0;
+let loadingPersonal = false;
+let snapshotError = false;
+let personalError = false;
+let sending = false;
+let pendingId;
+let lastSent = 0;
+let cooldownTimer;
+let view = location.hash === "#questions" ? "list" : "form";
 
 for (const [field, error] of [
   [nickname, "Indiquez votre pseudo."],
   [question, "Votre question doit contenir au moins quatre caractères."],
 ]) {
   field.addEventListener("invalid", () => field.setCustomValidity(error));
-  field.addEventListener("input", () => field.setCustomValidity(""));
+  field.addEventListener("input", () => {
+    field.setCustomValidity("");
+    if (message.classList.contains("error") && config) setNotice("");
+  });
 }
 
-for (const [link, view] of [[listLink, "list"], [formLink, "form"]]) {
+question.addEventListener("input", updateCounter);
+question.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.isComposing) {
+    event.preventDefault();
+    if (!submitButton.disabled) form.requestSubmit();
+  }
+});
+
+function updateCounter() {
+  const remaining = question.maxLength - question.value.length;
+  setText(counter, `${question.value.length} / ${question.maxLength}`);
+  counter.classList.toggle("near-limit", remaining <= 20);
+  setText(document.querySelector("#question-help"), remaining > 20
+    ? "De 4 à 280 caractères."
+    : remaining === 0 ? "Limite atteinte." : `${remaining} caractère${remaining > 1 ? "s" : ""} restant${remaining > 1 ? "s" : ""}.`);
+}
+
+for (const [link, target] of [[listLink, "list"], [formLink, "form"]]) {
   link.addEventListener("click", (event) => {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
-    navigate(view);
+    if (config) setNotice("");
+    navigate(target);
   });
 }
 wideLayout.addEventListener("change", renderViews);
-window.addEventListener("popstate", () => showView(location.hash === "#questions" ? "list" : "form", true));
+window.addEventListener("popstate", () => showView(location.hash === "#questions" ? "list" : "form"));
+sort.addEventListener("change", renderQuestions);
 
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (!form.reportValidity() || !state.voterId || state.operations.submit) return;
-  state.operations.submit = true;
-  setNotice("Envoi en cours…");
-  render();
+  if (submitButton.disabled || sending || !voterId) return;
+  if (!nickname.value.trim()) nickname.setCustomValidity("Indiquez votre pseudo.");
+  const text = question.value.trim().replace(/\s+/g, " ");
+  if (text.length < 4) question.setCustomValidity("Votre question doit contenir au moins quatre caractères.");
+  if (!form.reportValidity()) return;
+  sending = true;
+  setNotice("");
+  renderForm();
+  const version = snapshotVersion;
   try {
-    const result = await post("/question", { text: question.value, nickname: nickname.value, voterId: state.voterId });
-    nickname.value = result.submission.nickname;
+    const { submission, snapshot: publicState } = await post("/question", { text, nickname: nickname.value.trim(), voterId });
+    nickname.value = submission.nickname;
     nickname.readOnly = true;
     question.value = "";
-    const personalRefresh = refreshPersonal();
-    setNotice(result.submission.visibility === "public"
-      ? "Votre question a bien été envoyée."
-      : "Votre question a bien été envoyée. Elle apparaîtra dans la liste une fois publiée.");
-    navigate("list", { clearNotice: false });
-    await Promise.allSettled([personalRefresh, refreshSnapshot()]);
+    lastSent = Date.now();
+    updateCounter();
+    personal?.own.add(submission.id);
+    pendingId = submission.visibility === "public" ? null : submission.id;
+    setNotice(pendingId
+      ? "Votre question a bien été envoyée. Elle apparaîtra dans la liste une fois publiée."
+      : "Votre question a bien été envoyée.");
+    if (version === snapshotVersion && Array.isArray(publicState?.questions)) applySnapshot(publicState);
+    navigate("list");
     notifyOtherTabs();
+    void refreshPersonal();
   } catch (error) {
     setNotice(questionError(error), true);
-    await Promise.allSettled([refreshPersonal(), refreshSnapshot()]);
+    resync();
   } finally {
-    state.operations.submit = false;
-    render();
+    sending = false;
+    renderForm();
   }
 });
 
 questionsRoot.addEventListener("click", (event) => {
   const button = event.target.closest("button[data-question-id]");
-  if (!button || button.getAttribute("aria-disabled") === "true") return;
-  void toggleVote(button.dataset.questionId);
+  if (button && button.getAttribute("aria-disabled") !== "true") void toggleVote(button.dataset.questionId);
 });
-retryButton.addEventListener("click", () => {
-  void Promise.allSettled([refreshPersonal(), refreshSnapshot()]);
-});
+retryButton.addEventListener("click", resync);
+loadRetry.addEventListener("click", loadEvent);
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState !== "visible" || !state.voterId) return;
-  void Promise.allSettled([refreshPersonal(), refreshSnapshot()]);
-  if (!state.socket && !state.reconnectTimer) connect();
+  if (!document.hidden && voterId) resync();
 });
 window.addEventListener("storage", (event) => {
-  if (state.voterKey && event.key === `${state.voterKey}:updated`) {
-    void Promise.allSettled([refreshPersonal(), refreshSnapshot()]);
-  }
+  if (voterKey && event.key === voterKey + ":updated") resync();
 });
 
 if (window.ResizeObserver) new window.ResizeObserver(fitEventTitle).observe(eventHeading);
 void document.fonts?.ready.then(fitEventTitle);
-render();
-try {
-  const response = await fetch(eventApi("/config"), { cache: "no-store" });
-  if (!response.ok) throw new Error("config unavailable");
-  const config = await response.json();
-  document.title = `${config.title} · Questions du public`;
-  eventTitle.textContent = config.title;
-  eventHeading.title = config.title;
-  fitEventTitle();
-  state.voterKey = `${config.eventId}:live-deck-voter`;
-  const initializeVoter = () => {
-    const voterId = localStorage.getItem(state.voterKey) || crypto.randomUUID();
-    localStorage.setItem(state.voterKey, voterId);
-    return voterId;
-  };
-  state.voterId = navigator.locks
-    ? await navigator.locks.request(`${state.voterKey}:identity`, initializeVoter)
-    : initializeVoter();
-  state.configReady = true;
-  render();
-  connect();
-  void Promise.allSettled([refreshPersonal(), refreshSnapshot()]);
-} catch {
-  setNotice("Impossible de charger l’événement. Actualisez la page pour réessayer.", true);
-  render();
-}
+renderViews();
+updateCounter();
+await loadEvent();
 
-function navigate(view, { clearNotice = true } = {}) {
-  if (state.view !== view) {
-    history.pushState(null, "", `${location.pathname}${location.search}${view === "list" ? "#questions" : "#poser"}`);
+async function loadEvent() {
+  loadRetry.hidden = true;
+  setNotice("");
+  try {
+    const response = await fetch(eventApi("/config"), { cache: "no-store", signal: AbortSignal.timeout(12000) });
+    if (!response.ok) throw new Error("config unavailable");
+    const next = await response.json();
+    voterKey = next.eventId + ":live-deck-voter";
+    voterId = navigator.locks
+      ? await navigator.locks.request(voterKey + ":identity", initializeVoter).catch(initializeVoter)
+      : initializeVoter();
+    config = next;
+    document.title = config.title + " · Questions du public";
+    eventTitle.textContent = config.title;
+    eventHeading.title = config.title;
+    fitEventTitle();
+    renderForm();
+    void refreshPersonal();
+    watchLive({
+      onStatus(status) {
+        connection.dataset.status = status;
+        setText(connection, {
+          online: "En direct", offline: "Hors ligne", reconnecting: "Reconnexion…",
+        }[status] || "Connexion…");
+        renderForm();
+        if (snapshot) renderQuestions();
+      },
+      onMessage({ type, data }) {
+        if (type === "snapshot") applySnapshot(data);
+        if (type === "upvote") updateCount(data);
+      },
+      onFallback: refreshSnapshot,
+      onReconnect: refreshPersonal,
+    });
+  } catch {
+    setNotice("Impossible de charger l’événement. Vérifiez votre connexion et réessayez.", true);
+    loadRetry.hidden = false;
   }
-  if (clearNotice) setNotice("");
-  showView(view, true);
 }
 
-function showView(view, focus) {
-  state.view = view;
-  render();
-  if (focus) (view === "list" ? document.querySelector("#list-title") : document.querySelector("#form-title")).focus();
+function initializeVoter() {
+  const fresh = crypto.randomUUID();
+  for (const name of ["localStorage", "sessionStorage"]) {
+    try {
+      const store = window[name];
+      const existing = store.getItem(voterKey);
+      if (/^[a-f\d]{8}-[a-f\d]{4}-4[a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/i.test(existing)) return existing;
+      store.setItem(voterKey, fresh);
+      return fresh;
+    } catch {
+      // Private browsing can block one or both stores.
+    }
+  }
+  setText(document.querySelector("#nickname-help"), "Stockage désactivé. Votre pseudo et vos soutiens ne seront pas mémorisés après actualisation.");
+  return fresh;
 }
 
-function setNotice(text, isError = false) {
-  state.notice = text;
-  state.noticeIsError = isError;
+function navigate(target) {
+  if (view !== target) {
+    history.pushState(null, "", location.pathname + location.search + (target === "list" ? "#questions" : "#poser"));
+  }
+  showView(target);
 }
 
-function fitEventTitle() {
-  eventHeading.style.removeProperty("font-size");
-  const availableWidth = eventHeading.clientWidth;
-  const titleWidth = eventTitle.getBoundingClientRect().width;
-  if (!availableWidth || titleWidth <= availableWidth) return;
-
-  const preferredSize = parseFloat(window.getComputedStyle(eventHeading).fontSize);
-  const minimumSize = parseFloat(window.getComputedStyle(document.documentElement).fontSize) * .75;
-  eventHeading.style.fontSize = `${Math.max(minimumSize, preferredSize * (availableWidth - 1) / titleWidth)}px`;
+function showView(target) {
+  view = target;
+  renderViews();
+  const title = document.querySelector(target === "list" ? "#list-title" : "#form-title");
+  title.focus({ preventScroll: true });
+  if (!wideLayout.matches || title.getBoundingClientRect().top < 0) {
+    document.querySelector(".page").scrollIntoView?.({ block: "start" });
+  }
 }
 
 function renderViews() {
-  const showingList = state.view === "list";
+  const showingList = view === "list";
   formView.hidden = !wideLayout.matches && showingList;
   listView.hidden = !wideLayout.matches && !showingList;
   listLink.removeAttribute("aria-current");
   formLink.removeAttribute("aria-current");
   (showingList ? listLink : formLink).setAttribute("aria-current", "true");
-}
-
-function render() {
-  renderViews();
-  submitButton.disabled = !state.configReady || state.operations.submit;
-  message.textContent = state.notice;
-  message.classList.toggle("error", state.noticeIsError);
-  connection.textContent = state.connected ? "Questions mises à jour en direct" : "Connexion au direct en cours…";
-  listError.hidden = !state.personalError && !state.snapshotError;
-  listError.textContent = state.snapshotError
-    ? "Impossible de charger les questions. Réessayez dans un instant."
-    : "Impossible de vérifier vos soutiens. Réessayez dans un instant.";
-  retryButton.hidden = listError.hidden;
   renderQuestions();
 }
 
+function setNotice(text, error = false) {
+  message.classList.toggle("error", error);
+  setText(message, text);
+  if (!text) pendingId = null;
+}
+
+function fitEventTitle() {
+  eventHeading.style.removeProperty("font-size");
+  const width = eventHeading.clientWidth;
+  const titleWidth = eventTitle.getBoundingClientRect().width;
+  if (!width || titleWidth <= width) return;
+  const preferred = parseFloat(window.getComputedStyle(eventHeading).fontSize);
+  const minimum = parseFloat(window.getComputedStyle(document.documentElement).fontSize) * .75;
+  eventHeading.style.fontSize = Math.max(minimum, preferred * (width - 1) / titleWidth) + "px";
+}
+
+function renderForm() {
+  window.clearTimeout(cooldownTimer);
+  const mode = snapshot?.session?.mode || "open";
+  const offline = navigator.onLine === false;
+  const muted = personal?.participant?.questionState === "muted";
+  const blocked = offline || muted || mode === "paused" || mode === "closed";
+  const notes = {
+    paused: "Les questions sont en pause. Vous pouvez préparer votre texte.",
+    closed: "Les questions sont closes pour cet événement.",
+    approval: "La modération vérifiera votre question avant sa publication.",
+    slow: "Les envois sont espacés pour laisser la parole à tous.",
+  };
+  setText(sessionNote, offline ? "Hors ligne. Votre texte reste ici jusqu’à votre retour."
+    : muted ? "Vous ne pouvez pas envoyer de question pour cet événement." : notes[mode] || "");
+  const moderation = config?.moderation;
+  const seconds = moderation?.enabled ? (mode === "slow"
+    ? Math.max(moderation.slowModeSeconds, moderation.questionCooldownSeconds)
+    : moderation.questionCooldownSeconds) : 0;
+  const wait = Math.ceil((lastSent + seconds * 1000 - Date.now()) / 1000);
+  const waiting = !blocked && wait > 0;
+  if (waiting) cooldownTimer = window.setTimeout(renderForm, 1000);
+  setText(sessionHelp, waiting ? `Prochain envoi possible dans ${wait} s.` : "");
+  submitButton.disabled = !config || blocked || sending || waiting;
+  submitButton.setAttribute("aria-busy", String(sending));
+  setText(submitLabel, sending ? "Envoi en cours…" : "Envoyer");
+  question.readOnly = sending;
+  nickname.readOnly = sending || Boolean(personal?.participant) || Boolean(lastSent);
+}
+
 function renderQuestions() {
-  const focusedId = document.activeElement?.dataset?.questionId;
-  const cards = [];
-  for (const item of state.snapshot?.questions || []) {
-    const own = state.personal?.questions.some((entry) => entry.id === item.id) || false;
-    const supported = state.personal?.upvotedQuestionIds.includes(item.id) || false;
-    const busy = state.operations.votes.has(item.id);
-    const unavailable = !state.personal || state.operations.personalSync || busy || own;
-    const article = document.createElement("article");
-    article.className = "question-card";
-    const text = document.createElement("p");
-    text.textContent = item.text;
-    const meta = document.createElement("div");
-    meta.className = "question-meta";
-    const author = document.createElement("small");
-    author.textContent = item.nickname;
-    const vote = document.createElement("button");
-    vote.type = "button";
-    vote.className = "vote";
-    vote.dataset.questionId = item.id;
-    vote.setAttribute("aria-pressed", String(supported));
-    vote.setAttribute("aria-disabled", String(unavailable));
-    const count = `${item.upvotes} soutien${item.upvotes === 1 ? "" : "s"}`;
-    vote.textContent = own ? `Votre question · ${item.upvotes}` : `${supported ? "Soutenu" : "Soutenir"} · ${item.upvotes}`;
-    vote.setAttribute("aria-label", own
-      ? `Votre question : vous ne pouvez pas la soutenir. ${count}.`
-      : `${supported ? "Retirer votre soutien à" : "Soutenir"} la question de ${item.nickname} : ${item.text}. ${count}.`);
-    meta.append(author, vote);
-    article.append(text, meta);
-    cards.push(article);
+  const items = snapshot?.questions || [];
+  for (const count of counts) {
+    count.hidden = !snapshot;
+    setText(count, String(items.length));
   }
-  if (!cards.length) {
-    const empty = document.createElement("p");
-    empty.className = "empty";
-    empty.textContent = state.snapshot ? "Aucune question publiée pour le moment." : "Chargement des questions…";
-    cards.push(empty);
+  listError.hidden = !personalError && !snapshotError;
+  setText(listError, snapshotError ? "Impossible de charger les questions. Réessayez dans un instant."
+    : personalError ? "Impossible de vérifier vos soutiens. Réessayez dans un instant." : "");
+  retryButton.hidden = listError.hidden;
+  empty.hidden = items.length > 0 || snapshotError;
+  setText(empty, snapshot ? "Aucune question publiée pour le moment. Posez la première !" : "Chargement des questions…");
+  sort.disabled = items.length < 2;
+  const ordered = sort.value === "popular"
+    ? [...items].sort((a, b) => b.upvotes - a.upvotes || b.createdAt - a.createdAt)
+    : items;
+  const focused = document.activeElement;
+  reconcileRows(questionsRoot, rows, ordered, createCard, renderCard);
+  if (!listView.hidden && focused?.dataset?.questionId && document.activeElement !== focused) {
+    (focused.isConnected ? focused : document.querySelector("#list-title")).focus({ preventScroll: true });
   }
-  questionsRoot.replaceChildren(...cards);
-  if (focusedId && !listView.hidden) {
-    [...questionsRoot.querySelectorAll("button[data-question-id]")]
-      .find((button) => button.dataset.questionId === focusedId)?.focus({ preventScroll: true });
-  }
+}
+
+function createCard(item) {
+  const element = cardTemplate.content.firstElementChild.cloneNode(true);
+  const vote = element.querySelector(".vote");
+  vote.dataset.questionId = item.id;
+  return { element, vote, label: vote.querySelector("span"), text: element.querySelector("p"), author: element.querySelector("small") };
+}
+
+function renderCard(row, item) {
+  const { vote } = row;
+  const own = Boolean(personal?.own.has(item.id));
+  const supported = Boolean(personal?.supported.has(item.id));
+  const busy = busyVotes.has(item.id);
+  const disabled = !personal || busy || own || navigator.onLine === false;
+  if (row.upvotes === item.upvotes && row.own === own && row.supported === supported &&
+      row.busy === busy && row.disabled === disabled && row.nickname === item.nickname && row.body === item.text) return;
+  Object.assign(row, { upvotes: item.upvotes, own, supported, busy, disabled, nickname: item.nickname, body: item.text });
+  setText(row.text, item.text);
+  setText(row.author, item.nickname);
+  vote.setAttribute("aria-pressed", String(supported));
+  vote.setAttribute("aria-disabled", String(disabled));
+  vote.setAttribute("aria-busy", String(busy));
+  vote.classList.toggle("own", own);
+  setText(row.label, `${own ? "Votre question" : supported ? "Soutenu" : "Soutenir"} · ${item.upvotes}`);
+  const action = own ? "Vous ne pouvez pas soutenir votre propre question."
+    : `${supported ? "Retirer votre soutien à la question" : "Question"} de ${item.nickname} — ${item.text}`;
+  vote.setAttribute("aria-label", `${row.label.textContent} soutien${item.upvotes > 1 ? "s" : ""}. ${action}`);
+}
+
+function resync() {
+  void refreshPersonal();
+  void refreshSnapshot();
 }
 
 async function refreshPersonal() {
-  if (!state.voterId) return;
-  const request = ++state.personalRequest;
-  state.operations.personalSync = true;
-  render();
+  if (!voterId) return;
+  const request = ++personalRequest;
+  loadingPersonal = true;
   try {
-    const personal = await post("/me", { voterId: state.voterId });
-    if (!Array.isArray(personal.questions) || !Array.isArray(personal.upvotedQuestionIds)) throw new Error("invalid participant state");
-    if (request === state.personalRequest) {
-      state.personal = personal;
-      state.personalError = false;
-      if (personal.participant) {
-        nickname.value = personal.participant.alias;
-        nickname.readOnly = true;
-      } else {
-        nickname.readOnly = false;
-      }
-    }
-    return personal;
-  } catch (error) {
-    if (request === state.personalRequest) {
-      state.personal = null;
-      state.personalError = true;
-    }
-    throw error;
+    const data = await post("/me", { voterId });
+    if (request !== personalRequest) return;
+    if (!Array.isArray(data.questions) || !Array.isArray(data.upvotedQuestionIds)) throw new Error("invalid participant");
+    personal = {
+      participant: data.participant,
+      own: new Set(data.questions.map((item) => item.id)),
+      supported: new Set(data.upvotedQuestionIds),
+    };
+    personalError = false;
+    if (data.participant) nickname.value = data.participant.alias;
+  } catch {
+    if (request !== personalRequest) return;
+    personal = null;
+    personalError = true;
   } finally {
-    if (request === state.personalRequest) state.operations.personalSync = false;
-    render();
+    if (request === personalRequest) loadingPersonal = false;
   }
+  renderForm();
+  renderQuestions();
 }
 
 async function refreshSnapshot() {
-  const version = state.snapshotVersion;
+  const version = snapshotVersion;
   try {
-    const response = await fetch(eventApi("/state"), { cache: "no-store" });
+    const response = await fetch(eventApi("/state"), { cache: "no-store", signal: AbortSignal.timeout(10000) });
     if (!response.ok) throw new Error("snapshot unavailable");
-    const snapshot = await response.json();
-    if (!Array.isArray(snapshot.questions)) throw new Error("invalid snapshot");
-    if (version === state.snapshotVersion) applySnapshot(snapshot);
-    state.snapshotError = false;
-  } catch (error) {
-    if (version === state.snapshotVersion) state.snapshotError = true;
-    throw error;
-  } finally {
-    render();
+    const data = await response.json();
+    if (!Array.isArray(data.questions)) throw new Error("invalid snapshot");
+    if (version === snapshotVersion) applySnapshot(data);
+  } catch {
+    if (version !== snapshotVersion) return;
+    snapshotError = true;
+    renderQuestions();
   }
 }
 
-function applySnapshot(snapshot) {
-  state.snapshot = snapshot;
-  state.snapshotVersion += 1;
-  state.snapshotError = false;
-  render();
+function applySnapshot(data) {
+  const restored = snapshot && data.questions.some((item) => !rows.has(item.id) && item.upvotes > 0);
+  snapshot = data;
+  snapshotVersion++;
+  snapshotError = false;
+  if (pendingId && data.questions.some((item) => item.id === pendingId)) {
+    pendingId = null;
+    setNotice("Votre question est publiée.");
+  }
+  renderForm();
+  renderQuestions();
+  if (restored && !loadingPersonal) void refreshPersonal();
 }
 
-function connect() {
-  if (state.socket || !state.voterId) return;
-  const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-  const socket = new WebSocket(`${protocol}//${location.host}${eventContext.apiBase}/live`);
-  state.socket = socket;
-  socket.addEventListener("open", () => {
-    state.connected = true;
-    render();
-    void Promise.allSettled([refreshSnapshot(), refreshPersonal()]);
-  });
-  socket.addEventListener("message", (event) => {
-    try {
-      const payload = JSON.parse(event.data);
-      if (payload.type === "snapshot" && Array.isArray(payload.data?.questions)) {
-        const previousIds = new Set(state.snapshot?.questions.map((item) => item.id) || []);
-        const restoredVotes = state.snapshot && payload.data.questions.some(
-          (item) => !previousIds.has(item.id) && item.upvotes > 0,
-        );
-        applySnapshot(payload.data);
-        if (restoredVotes) void refreshPersonal().catch(() => {});
-      }
-    } catch {
-      // The server also accepts ping/pong; ignore messages that are not snapshots.
-    }
-  });
-  socket.addEventListener("close", (event) => {
-    if (event.code === 4004) {
-      location.reload();
-      return;
-    }
-    if (state.socket !== socket) return;
-    state.socket = null;
-    state.connected = false;
-    render();
-    state.reconnectTimer = setTimeout(() => {
-      state.reconnectTimer = null;
-      connect();
-    }, 1500);
-  });
-  socket.addEventListener("error", () => socket.close());
+function updateCount({ questionId, upvotes }) {
+  const item = snapshot?.questions.find((entry) => entry.id === questionId);
+  if (!item || !Number.isSafeInteger(upvotes) || upvotes < 0 || upvotes === item.upvotes) return;
+  item.upvotes = upvotes;
+  snapshotVersion++;
+  if (sort.value === "popular") renderQuestions();
+  else renderCard(rows.get(item.id), item);
 }
 
 async function toggleVote(questionId) {
-  if (!state.personal || state.operations.personalSync || state.operations.votes.has(questionId)) return;
-  const desired = !state.personal.upvotedQuestionIds.includes(questionId);
-  state.operations.votes.add(questionId);
-  setNotice("");
-  render();
+  const item = snapshot?.questions.find((entry) => entry.id === questionId);
+  if (!item || !personal || busyVotes.has(questionId) || personal.own.has(questionId)) return;
+  const desired = !personal.supported.has(questionId);
+  busyVotes.add(questionId);
+  if (message.classList.contains("error")) setNotice("");
+  renderCard(rows.get(questionId), item);
   const execute = async () => {
-    const personal = await refreshPersonal();
-    if (personal.questions.some((entry) => entry.id === questionId)) throw new Error("cannot upvote your own question");
-    if (personal.upvotedQuestionIds.includes(questionId) !== desired) {
-      await post("/upvote", { questionId, voterId: state.voterId, supported: desired });
+    const version = snapshotVersion;
+    // The setter is idempotent even if a second tab requests the same state.
+    const result = await post("/upvote", { questionId, voterId, supported: desired, compact: true });
+    const legacy = Array.isArray(result.questions);
+    if (!legacy && (result.questionId !== questionId || result.supported !== desired)) throw new Error("unconfirmed vote");
+    if (personal) {
+      if (desired) personal.supported.add(questionId);
+      else personal.supported.delete(questionId);
     }
-    await refreshPersonal();
+    if (version === snapshotVersion) {
+      if (legacy) applySnapshot(result);
+      else updateCount(result);
+    }
+    // Supersede a /me request started before the vote was confirmed.
+    if (loadingPersonal || !personal) void refreshPersonal();
+    notifyOtherTabs();
   };
   try {
-    if (navigator.locks) await navigator.locks.request(`${state.voterKey}:vote:${questionId}`, execute);
+    if (navigator.locks) await navigator.locks.request(voterKey + ":vote:" + questionId, execute);
     else await execute();
   } catch (error) {
     setNotice(voteError(error), true);
+    await Promise.all([refreshPersonal(), refreshSnapshot()]);
   } finally {
-    await Promise.allSettled([refreshPersonal(), refreshSnapshot()]);
-    notifyOtherTabs();
-    state.operations.votes.delete(questionId);
-    render();
+    busyVotes.delete(questionId);
+    const current = snapshot?.questions.find((entry) => entry.id === questionId);
+    if (current) renderCard(rows.get(questionId), current);
   }
 }
 
 function notifyOtherTabs() {
   try {
-    localStorage.setItem(`${state.voterKey}:updated`, crypto.randomUUID());
+    localStorage.setItem(voterKey + ":updated", crypto.randomUUID());
   } catch {
     // The live connection and foreground refresh also reconcile the state.
   }
@@ -364,12 +446,12 @@ async function post(path, data) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(data),
     cache: "no-store",
+    signal: AbortSignal.timeout(15000),
   });
   const result = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(result.error || "request failed");
   return result;
 }
-
 function questionError(error) {
   const text = String(error?.message || error);
   if (text.includes("question limit")) return "Vous avez atteint le nombre maximal de questions pour cet événement.";

@@ -6,7 +6,7 @@ export async function readSmallJsonRequest(
 ): Promise<unknown> {
   const contentType = request.headers.get("content-type") ?? "";
   const lengthHeader = request.headers.get("content-length");
-  if (!contentType.toLowerCase().startsWith("application/json")) throw new Error("invalid request");
+  if (contentType.split(";", 1)[0]?.trim().toLowerCase() !== "application/json") throw new Error("invalid request");
   if (lengthHeader !== null) {
     const length = Number(lengthHeader);
     if (!Number.isFinite(length) || length < 0) throw new Error("invalid request");
@@ -32,7 +32,12 @@ export async function readSmallJsonRequest(
     bytes.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return JSON.parse(new TextDecoder().decode(bytes));
+  try {
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes));
+  } catch {
+    // Parser diagnostics may contain fragments of a private submission.
+    throw new Error("invalid request");
+  }
 }
 
 export async function readBoundedFormData(request: Request, maxBytes: number): Promise<FormData> {

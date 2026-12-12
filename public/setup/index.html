@@ -6,7 +6,6 @@
     <meta name="theme-color" content="#f6f5f0" />
     <link rel="icon" type="image/svg+xml" href="/brand/call-in-mark.svg" />
     <title>Configuration Call-in</title>
-    <link rel="stylesheet" href="/style.css" />
     <link rel="stylesheet" href="/brand/affiche.css" />
     <link rel="stylesheet" href="/setup/setup.css" />
     <link rel="stylesheet" href="/brand/delete-event.css" />
@@ -29,20 +28,20 @@
       <div class="setup-intro">
         <div>
           <div class="eyebrow">Configuration Call-in</div>
-          <h1>Configurez votre événement</h1>
-          <p>Modifiez la présentation et les paramètres de votre événement.</p>
+          <h1>Votre événement</h1>
+          <p>Modifiez les informations visibles par le public.</p>
         </div>
-        <a class="setup-quiet-link" data-audience-link href="/">Ouvrir la page du public ↗</a>
+        <a class="setup-quiet-link" data-audience-link href="/">Voir la page du public</a>
       </div>
       <section class="setup-card setup-login" data-login-panel>
         <div class="setup-step">01</div>
         <div>
           <h2>Accéder aux paramètres</h2>
-          <p>Saisissez le code d’administration. Il sera conservé uniquement dans cet onglet.</p>
-          <form data-login-form class="setup-login-form">
-            <label for="admin-token">Code d’administration</label>
+          <p>Votre accès reste dans cet onglet.</p>
+          <form data-login-form class="setup-login-form" method="post">
+            <label for="admin-token">Lien privé de configuration ou code d’administration</label>
             <div class="setup-inline">
-              <input id="admin-token" name="token" type="password" minlength="24" required autocomplete="current-password" />
+              <input id="admin-token" name="token" type="password" minlength="24" required autocomplete="off" />
               <button class="primary" type="submit">Charger les paramètres</button>
             </div>
             <span class="setup-message" data-login-message aria-live="polite"></span>
@@ -60,7 +59,7 @@
           </div>
         </section>
 
-        <form data-config-form class="setup-form">
+        <form data-config-form class="setup-form" method="post">
           <section class="setup-card">
             <div class="setup-step">02</div>
             <div class="setup-card-body">
@@ -122,8 +121,8 @@
 
           <div class="setup-submit-bar">
             <span class="setup-message" data-save-message aria-live="polite"></span>
-            <button class="quiet" type="button" data-sign-out>Effacer le code</button>
-            <button class="primary" type="submit">Enregistrer les paramètres</button>
+            <button class="quiet" type="button" data-sign-out>Se déconnecter</button>
+            <button class="primary" type="submit">Enregistrer</button>
           </div>
         </form>
         <div class="event-delete" data-event-delete hidden>
@@ -131,7 +130,7 @@
           <dialog aria-labelledby="delete-event-title" aria-describedby="delete-event-details">
             <h2 id="delete-event-title" data-delete-title>Supprimer l’événement ?</h2>
             <p id="delete-event-details">Les questions, les pseudos, les votes et le PDF importé seront effacés. Les liens de l’événement ne fonctionneront plus. Cette action est définitive.</p>
-            <form>
+            <form method="post">
               <p data-delete-message role="status"></p>
               <div class="event-delete-actions">
                 <button type="button" data-cancel-delete autofocus>Annuler</button>
@@ -143,7 +142,7 @@
       </div>
       <section class="setup-result" data-deleted-event hidden>
         <div><h2 tabindex="-1">Événement supprimé</h2></div>
-        <div class="setup-result-links"><a href="/#create">Créer un événement ↗</a></div>
+        <div class="setup-result-links"><a href="/#create">Créer un événement</a></div>
       </section>
     </main>
     <script type="module" src="/setup/setup.js"></script>

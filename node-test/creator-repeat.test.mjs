@@ -40,13 +40,32 @@ test("the organizer can create events repeatedly and confirm deletion from the r
     const document = window.document;
     const form = document.querySelector("[data-create-form]");
     const receipt = document.querySelector("[data-receipt]");
+    const tabs = [...form.querySelectorAll('[role="tab"]')];
+    for (const [key, index] of [["ArrowRight", 1], ["End", 2], ["ArrowRight", 0], ["ArrowLeft", 2], ["Home", 0]]) {
+      form.querySelector('[aria-selected="true"]').dispatchEvent(new window.KeyboardEvent("keydown", { key }));
+      assert.equal(document.activeElement, tabs[index]);
+      assert.deepEqual(tabs.filter((tab) => tab.tabIndex === 0), [tabs[index]]);
+      const active = document.getElementById(tabs[index].getAttribute("aria-controls"));
+      assert.equal(active.hidden, false);
+      assert.equal(active.getAttribute("aria-labelledby"), tabs[index].id);
+    }
+    form.elements.title.value = "   ";
+    form.requestSubmit();
+    assert.match(document.querySelector("[data-create-message]").textContent, /titre/);
+    assert.equal(titles.length, 0);
     for (const [index, nextLink] of ["[data-create-another]", ".header-create"].entries()) {
       form.elements.title.value = `Rencontre ${index + 1}`;
       form.requestSubmit();
+      assert.equal(form.querySelector("[type=submit]").disabled, true);
+      form.requestSubmit();
       await new Promise((resolve) => setImmediate(resolve));
       assert.equal(receipt.hidden, false);
+      assert.equal(document.activeElement, receipt.querySelector("[data-receipt-title]"));
       document.querySelector(nextLink).click();
       assert.equal(receipt.hidden, true);
+      assert.equal(receipt.querySelector("a[href*='access=']"), null);
+      assert.equal(receipt.querySelector("[data-audience-qr]").hasAttribute("src"), false);
+      assert.equal(document.activeElement, form.elements.title);
       assert.equal(form.elements.title.value, "");
       assert.equal(form.querySelector("[type=submit]").disabled, false);
     }

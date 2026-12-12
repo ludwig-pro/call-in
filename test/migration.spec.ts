@@ -83,15 +83,22 @@ it("upgrades populated v8 data without changing questions, participants, votes, 
     })).toThrow("roll back the cascade check");
     return readRows(sql);
   });
-  expect(migrated).toEqual(original);
+  expect(migrated.rows).toEqual(original.rows);
+  expect(migrated.indexes).toEqual(expect.arrayContaining(original.indexes));
+  expect(migrated.indexes.filter(({ name }) => !original.indexes.some((index) => index.name === name))
+    .map(({ name }) => name)).toEqual(["idx_question_votes_voter", "idx_questions_visibility_created"]);
   await evictDurableObject(stub);
-  expect(await runInDurableObject(stub, (_instance, state) => readRows(state.storage.sql))).toEqual(original);
+  expect(await runInDurableObject(stub, (_instance, state) => readRows(state.storage.sql))).toEqual(migrated);
 });
 
 function readRows(sql: SqlStorage) {
   const tables = ["questions", "participants", "question_votes", "question_flags", "difficulty_votes", "votes", "moderation_actions", "event_config", "hosted_event", "hosted_deck", "hosted_deck_chunks"];
-  return Object.fromEntries(tables.map((table) => {
+  const rows = Object.fromEntries(tables.map((table) => {
     const rows = sql.exec(`SELECT * FROM ${table}`).toArray().map((row) => Object.fromEntries(Object.entries(row).sort()));
     return [table, rows];
-  }).concat([["indexes", sql.exec("SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'index' ORDER BY name").toArray()]]));
+  }));
+  const indexes = sql.exec<{ name: string; tbl_name: string; sql: string | null }>(
+    "SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'index' ORDER BY name",
+  ).toArray();
+  return { rows, indexes };
 }
