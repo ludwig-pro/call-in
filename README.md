@@ -16,7 +16,7 @@ Le lien privé de configuration permet de supprimer l’événement et ses donn�
 
 ## Développer en local
 
-Le projet nécessite Node.js 22.13 ou une version supérieure, ainsi que npm.
+Le projet nécessite Node.js 22.19 ou une version supérieure, ainsi que npm.
 
 ```sh
 git clone https://github.com/ludwig-pro/call-in.git

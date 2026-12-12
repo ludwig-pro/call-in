@@ -57,16 +57,16 @@
     "qrcode": "^1.5.4"
   },
   "devDependencies": {
-    "@cloudflare/vitest-pool-workers": "^0.21.3",
+    "@cloudflare/vitest-plugin": "^1.11.3",
     "@types/qrcode": "^1.5.5",
     "devices.css": "^0.2.0",
     "jsdom": "^26.1.0",
     "typescript": "^5.9.3",
-    "vitest": "^4.1.10",
-    "wrangler": "^4.123.0"
+    "vitest": "^4.1.12",
+    "wrangler": "^4.173.1"
   },
   "engines": {
-    "node": ">=22.13"
+    "node": ">=22.19"
   },
   "cloudflare": {
     "bindings": {
